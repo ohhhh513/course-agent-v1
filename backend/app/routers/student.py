@@ -160,8 +160,8 @@ def student_dashboard(
     from ..routers.graph import _mastery_for_user
     from ..services.scoring import quiz_accuracy_by_kp
     from ..services.alert_detector import ENGAGE_MIN    # 与预警共用同一门槛（≥2 道不同题）
-    mastery_map = _mastery_for_user(uid, db)
-    acc_by_kp = quiz_accuracy_by_kp(db, uid)   # {kp: (加权正确率, 含次要命中的不同题数)}
+    mastery_map = _mastery_for_user(uid, db, course_id)
+    acc_by_kp = quiz_accuracy_by_kp(db, uid, course_id=course_id)
 
     # --- learning_path（用户专属）---
     lp_rows = db.query(LearningPath).filter(
@@ -697,13 +697,13 @@ def save_resource_progress(
     # 先 flush，确保上方写入的 ResourceProgress 对掌握率计算可见（避免读到旧值）
     db.flush()
     if r.kp_id:
-        _sync_lp_from_resource_progress(db, user.user_id, r.kp_id)
+        _sync_lp_from_resource_progress(db, user.user_id, r.kp_id, course_id)
 
     db.commit()
     return ok({"resId": res_id, "progress": progress, "position": position})
 
 
-def _sync_lp_from_resource_progress(db: Session, user_id: str, kp_id: str):
+def _sync_lp_from_resource_progress(db: Session, user_id: str, kp_id: str, course_id: str):
     """根据用户在某知识点下所有资源的真实进度，刷新 learning_paths 的 mastery/status。
 
     当学生看视频/文档后，左侧学习路径和学情矩阵应同步变化，而不是一直显示“未开始”。
@@ -716,8 +716,8 @@ def _sync_lp_from_resource_progress(db: Session, user_id: str, kp_id: str):
     )
 
     # 计算该知识点当前学习完成率（资源进度）与习题掌握率（答题记录）
-    mastery_map = _mastery_for_user(user_id, db)
-    quiz_map = _quiz_mastery_for_user(user_id, db)
+    mastery_map = _mastery_for_user(user_id, db, course_id)
+    quiz_map = _quiz_mastery_for_user(user_id, db, course_id)
     has_quiz = set(quiz_map.keys())
     mastery = mastery_map.get(kp_id, 0)
     quiz = quiz_map.get(kp_id, 0)
@@ -876,17 +876,8 @@ def mastery_matrix(
         LearningPath.user_id == uid, LearningPath.course_id == course_id).all()}
     gn_map = {gn.id: gn for gn in db.query(GraphNode).filter(
         GraphNode.graph_type == "knowledge", GraphNode.course_id == course_id).all()}
-    wrong_counts = dict(db.query(
-        AnswerRecord.kp_id, func.count(AnswerRecord.id)
-    ).filter(
-        AnswerRecord.user_id == uid, AnswerRecord.course_id == course_id,
-        AnswerRecord.is_correct == 0
-    ).group_by(AnswerRecord.kp_id).all())
-    total_counts = dict(db.query(
-        AnswerRecord.kp_id, func.count(AnswerRecord.id)
-    ).filter(
-        AnswerRecord.user_id == uid, AnswerRecord.course_id == course_id,
-    ).group_by(AnswerRecord.kp_id).all())
+    from ..services.scoring import quiz_stats_by_kp
+    quiz_stats = quiz_stats_by_kp(db, uid, course_id)
 
     # 按真实 GraphNode 章节动态分组（章节顺序按数字排序，与知识图谱/学习路径一致）
     def _ch_num(ch):
@@ -902,8 +893,8 @@ def mastery_matrix(
     # 实时掌握率（答题正确率 + 资源进度），直接由权威数据源计算，
     # 不依赖可能滞后的 learning_paths.mastery，保证学情矩阵与资源进度永远同步。
     from ..routers.graph import _mastery_for_user, _mastery_from_records
-    mastery_map = _mastery_for_user(uid, db)
-    quiz_mastery_map = _mastery_from_records(uid, db)
+    mastery_map = _mastery_for_user(uid, db, course_id)
+    quiz_mastery_map = _mastery_from_records(uid, db, course_id)
 
     result = []
     for chapter_name in sorted(by_chapter, key=_ch_num):
@@ -912,7 +903,7 @@ def mastery_matrix(
             kp_id = gn.id
             lp = lp_map.get(kp_id)
             m = mastery_map.get(kp_id, 0)
-            qm = quiz_mastery_map.get(kp_id, 0)
+            qm = quiz_mastery_map.get(kp_id)
             comp = 100 if m >= 80 else round(m)
             if m >= 85:
                 level = "excellent"
@@ -927,15 +918,17 @@ def mastery_matrix(
             items.append({
                 "kpId": kp_id, "name": (lp.name if lp else None) or gn.name,
                 "completion": comp, "mastery": round(m),
-                "quizMastery": round(qm),
+                "quizMastery": qm,
                 "level": level,
-                "questions": total_counts.get(kp_id, 0),
-                "correct": total_counts.get(kp_id, 0) - wrong_counts.get(kp_id, 0),
+                "questions": quiz_stats.get(kp_id, {}).get("hits", 0),
+                "correct": quiz_stats.get(kp_id, {}).get("correct", 0),
+                "accuracyBasis": "当前课程每题最近一次作答；主知识点权重1，次要标签0.3；无作答为未知",
                 "isKey": gn.is_key or False,
             })
         chapter_completion = round(sum(i["completion"] for i in items) / len(items), 1) if items else 0
         chapter_mastery = round(sum(i["mastery"] for i in items) / len(items), 1) if items else 0
-        chapter_quiz_mastery = round(sum(i["quizMastery"] for i in items) / len(items), 1) if items else 0
+        quiz_values = [i["quizMastery"] for i in items if i["quizMastery"] is not None]
+        chapter_quiz_mastery = round(sum(quiz_values) / len(quiz_values), 1) if quiz_values else None
         result.append({
             "chapter": chapter_name,
             "completionRate": chapter_completion,
@@ -1141,6 +1134,12 @@ def student_alerts(
     课程隔离（2026-09-24）：原实现只按 user_id 过滤，多课程学生会看到其它课程的
     预警（预警本身自带 course_id，取自被预警知识点所属课程）。
     """
+    try:
+        from ..services.alert_detector import detect_alerts
+        detect_alerts(db, [user])
+    except Exception as exc:
+        db.rollback()
+        print(f"[alert-detect] 打开预警列表时刷新跳过（{exc}）")
     base_q = db.query(Alert).filter(
         Alert.user_id == user.user_id,
         Alert.course_id == course_id,
@@ -1199,6 +1198,19 @@ def read_alert(
 # 教师私信
 # =============================================================================
 
+@router.get("/starter-suggestion")
+def starter_suggestion(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    course_id: str = Depends(get_current_course_id),
+):
+    """新对话输入框的一句草稿。没有近期行为时 text 为空。"""
+    if user.role != "student":
+        raise HTTPException(status_code=403, detail="只有学生可以获取学习建议")
+    from ..services.starter_suggestion import suggestion_text
+    return ok({"text": suggestion_text(db, user.user_id, course_id)})
+
+
 @router.get("/messages")
 def student_messages(
     db: Session = Depends(get_db),
@@ -1238,7 +1250,7 @@ def list_shares(
     user: User = Depends(get_current_user),
     course_id: str = Depends(get_current_course_id),
 ):
-    """学生驾驶舱前沿分享：优先今日发布，否则最近几篇。"""
+    """学生驾驶舱前沿分享：优先今日全部发布，并附带今天之前的历史分享。"""
     from ..services.frontier_share import list_for_student
     return ok(list_for_student(db, course_id, user.user_id))
 

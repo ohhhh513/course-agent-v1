@@ -361,7 +361,7 @@ def delete_user_cascade(db, user, *, refresh_classes=True) -> dict:
     # 个人测验、AI 摘要和报告复用 JSON 列；删除账号时同步清理，不能留下教师可读的个人快照。
     snapshot = case((func.json_valid(TeacherClassDashboard.data_json), TeacherClassDashboard.data_json), else_="{}")
     stats["personalSnapshots"] = db.query(TeacherClassDashboard).filter(
-        TeacherClassDashboard.data_type.in_(("exam_attempt", "ai_daily_analysis", "profile")),
+        TeacherClassDashboard.data_type.in_(("exam_attempt", "ai_daily_analysis", "profile", "learner_ask_portrait")),
         or_(TeacherClassDashboard.data_key == uid,
             func.json_extract(snapshot, "$.userId") == uid,
             func.json_extract(snapshot, "$.studentId") == uid),

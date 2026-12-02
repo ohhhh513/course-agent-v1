@@ -8,6 +8,28 @@
    ================================================================ */
 
 const AdminUsers = {
+  focus: null,
+  paintFocus() {
+    let note = U.$('#adminUserFocus');
+    const head = document.querySelector('#adminAccountsPanel .card__head');
+    if (!this.focus) {
+      if (note) note.remove();
+      return;
+    }
+    if (!note && head) {
+      note = document.createElement('div');
+      note.id = 'adminUserFocus';
+      note.className = 'callout';
+      note.style.margin = '0 16px 12px';
+      head.insertAdjacentElement('afterend', note);
+    }
+    if (!note) return;
+    note.innerHTML = `<div><b>${U.esc(this.focus.label || '已筛选')}</b><span class="fz-12 t-dim" style="margin-left:8px">${(this.focus.ids || []).length} 人</span></div><button class="btn btn--sm" type="button" id="adminUserFocusClear">显示全部</button>`;
+    U.$('#adminUserFocusClear').addEventListener('click', () => {
+      this.focus = null;
+      this.load();
+    });
+  },
   refreshProfiles() {
     if (Router.current === 'users' && !document.querySelector('.overlay') && !this.pickedIds().length) this.load();
   },
@@ -17,7 +39,12 @@ const AdminUsers = {
     const keyword = U.$('#fKey').value.trim();
     API.admin.listUsers({ role, keyword }).then(r => {
       if (request !== this._request) return;
-      const list = (r && r.list) || [];
+      let list = (r && r.list) || [];
+      if (this.focus && this.focus.ids) {
+        const ids = new Set(this.focus.ids);
+        list = list.filter(u => ids.has(u.userId));
+      }
+      this.paintFocus();
       const tb = U.$('#userTable tbody');
       if (!list.length) {
         tb.innerHTML = `<tr><td colspan="7" class="t-dim" style="padding:20px;text-align:center">暂无账号，点右上角「新建账号」</td></tr>`;
@@ -431,7 +458,7 @@ Router.register('users', {
   mount() {
     AdminClasses.init();
     // 筛选与新建按钮：mount 只执行一次，事件不会重复绑定
-    U.$('#fRole').addEventListener('change', () => AdminUsers.load());
+    U.$('#fRole').addEventListener('change', () => { AdminUsers.focus = null; AdminUsers.load(); });
     let tm;
     U.$('#fKey').addEventListener('input', () => {
       clearTimeout(tm);

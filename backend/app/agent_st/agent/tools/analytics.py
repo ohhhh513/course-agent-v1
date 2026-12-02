@@ -189,7 +189,7 @@ def breakdown(ctx: ToolContext, kp_id: str = ""):
         ).first()
         if not node:
             return {"error": f"知识点 {kp} 不属于当前课程"}
-        detail = kp_accuracy_detail(db, uid, kp)
+        detail = kp_accuracy_detail(db, uid, kp, course_id=course_id)
         detail["kpName"] = node.name
         detail["chapter"] = node.chapter or ""
         detail["isKey"] = bool(node.is_key)
@@ -280,12 +280,15 @@ def _selected_text(options: dict[str, str], my_answer: str) -> str:
     roles=("student",),
 )
 def my_last_attempt(ctx: ToolContext, q_id: str = ""):
+    from app.services.exam_visibility import for_tool_context
     uid, course_id = ctx.user_id, _course_id(ctx)
     qid = (q_id or "").strip()
     if not uid or not course_id:
         return {"error": "缺少用户或课程上下文"}
     if not qid:
         return {"error": "请给出题号"}
+    if qid in for_tool_context(ctx):
+        return {"found": False, "qId": qid, "error": "该题暂不开放作答解析，请先完成试卷测验"}
     db = persistence.SessionLocal()
     try:
         question = db.query(persistence.Question).filter(
@@ -395,7 +398,7 @@ def weak_ranking(ctx: ToolContext, limit: int = 3):
         return {"error": "缺少用户或课程上下文"}
     db = persistence.SessionLocal()
     try:
-        acc = quiz_accuracy_by_kp(db, uid)
+        acc = quiz_accuracy_by_kp(db, uid, course_id=course_id)
         nodes = db.query(persistence.GraphNode).filter(
             persistence.GraphNode.graph_type == "knowledge",
             persistence.GraphNode.course_id == course_id,

@@ -77,8 +77,8 @@
 
       Promise.all([
         API.graph.learningPath(),
-        API.student.resources({ size: 500 }).catch(() => ({ list: [] })),
-      ]).then(([list, resPayload]) => {
+        API.student.resources({ size: 500 }).catch(RequestScope.guard(Router.current, () => ({ list: [] }))),
+      ]).then(RequestScope.guard(Router.current, ([list, resPayload]) => {
         this._allPaths = list || [];
         const resList = (resPayload && resPayload.list) || [];
         // 知识点 → 已挂载资源数：与右侧资源列表同源实时统计（主 kpId + kpIds 多标签都计入）。
@@ -169,13 +169,13 @@
 
         // 章节折叠
         U.$$('.path__chapter', root).forEach(btn => {
-          btn.addEventListener('click', () => {
+          btn.addEventListener('click', RequestScope.guard(Router.current, () => {
             const g = btn.closest('.path__group');
             const collapsed = g.classList.toggle('is-collapsed');
             btn.setAttribute('aria-expanded', String(!collapsed));
             btn.querySelector('.path__caret').textContent = collapsed ? '▸' : '▾';
             syncExpandAll();
-          });
+          }));
         });
 
         // path item 点击 → 联动右侧
@@ -185,10 +185,10 @@
             const kpName = item.dataset.kpName;
             this.selectKp(kpId, kpName);
           };
-          item.addEventListener('click', handler);
-          item.addEventListener('keydown', e => {
+          item.addEventListener('click', RequestScope.guard(Router.current, handler));
+          item.addEventListener('keydown', RequestScope.guard(Router.current, e => {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handler(); }
-          });
+          }));
         });
 
         // 全部展开/折叠
@@ -224,7 +224,7 @@
         if (pendingResId) {
           const res = this._resList.find(x => x.resId === pendingResId);
           if (res && res.url) {
-            API.student.resourceView({ resId: res.resId }).catch(() => {});
+            API.student.resourceView({ resId: res.resId }).catch(RequestScope.guard(Router.current, () => {}));
             this.openResource(res);
           } else if (res) {
             Modal.open({ title: '资源不可用', body: '<p class="t-dim">该资源暂无文件，请联系教师上传。</p>', footer: '<button class="btn" data-close>关闭</button>' });
@@ -232,13 +232,13 @@
             Toast.warn('未找到对应学习资源');
           }
         }
-      });
+      }));
 
       // 搜索框
       let tm;
-      U.$('#resSearch').addEventListener('input', e => {
+      U.$('#resSearch').addEventListener('input', RequestScope.guard(Router.current, e => {
         clearTimeout(tm);
-        tm = setTimeout(() => {
+        tm = setTimeout(RequestScope.guard(Router.current, () => {
           this.keyword = e.target.value.trim();
           if (this.keyword) {
             // 搜索时清掉筛选模式
@@ -249,8 +249,8 @@
             this.renderKpChips(); this.syncPathSelection();
           }
           this.load();
-        }, 260);
-      });
+        }), 260);
+      }));
     },
 
     /** 把资源上的章/标签并入学习路径分组，保证教师新建章并上传资源后学生端可见 */
@@ -319,7 +319,7 @@
       // 即使路径为空，也不让“加载中…”一直挂着
       if (!this._allPaths.length) {
         box.innerHTML = `<div class="chips-row"><button class="chip ${this.currentMode === 'all' && !this.keyword ? 'is-active' : ''}" data-mode="all">全部</button><span class="fz-12 t-dim" style="margin-left:8px">暂无知识点标签</span></div>`;
-        U.$$('.chip[data-mode="all"]', box).forEach(c => c.addEventListener('click', () => this.selectMode('all')));
+        U.$$('.chip[data-mode="all"]', box).forEach(c => c.addEventListener('click', RequestScope.guard(Router.current, () => this.selectMode('all'))));
         return;
       }
 
@@ -367,7 +367,7 @@
       box.innerHTML = `<div class="chips-row">${row1}</div>${row2}`;
 
       // 事件：章节 chip 点击 → 切换展开
-      U.$$('.chip--chapter', box).forEach(c => c.addEventListener('click', () => {
+      U.$$('.chip--chapter', box).forEach(c => c.addEventListener('click', RequestScope.guard(Router.current, () => {
         const ch = c.dataset.chapter;
         if (this._activeChapter === ch) {
           // 再次点击已选中的章节 → 收起弹层并回到「全部」
@@ -387,16 +387,16 @@
           this.syncPathSelection();
           this.load();
         }
-      }));
+      })));
 
       // 事件：popup 关闭按钮
       const closeBtn = box.querySelector('.chips-popup__close');
-      if (closeBtn) closeBtn.addEventListener('click', e => { e.stopPropagation(); this._activeChapter = null; this.renderKpChips(); });
+      if (closeBtn) closeBtn.addEventListener('click', RequestScope.guard(Router.current, e => { e.stopPropagation(); this._activeChapter = null; this.renderKpChips(); }));
 
       // 通用 chip 点击
       U.$$('.chip[data-mode]', box).forEach(c => {
         if (c.classList.contains('chip--chapter')) return;  // 上面已单独绑定
-        c.addEventListener('click', () => {
+        c.addEventListener('click', RequestScope.guard(Router.current, () => {
           const mode = c.dataset.mode;
           if (mode === 'all') this.selectMode('all');
           else if (mode === 'other') this.selectMode('other');
@@ -405,7 +405,7 @@
             const kpName = (this._allPaths.find(p => p.kpId === kpId) || {}).name || '';
             this.selectKp(kpId, kpName);
           }
-        });
+        }));
       });
 
       // 若当前选中了 kp，自动打开它所属章节的 popup
@@ -469,6 +469,7 @@
     },
 
     load() {
+      const latestRead = RequestScope.begin('resource-list');
       // 资源中心目前按单页大列表展示（后端默认 size=20，本地资源 30 条会截断）
       const params = { type: this.filter, page: 1, size: 200 };
       if (this.currentMode === 'kp') {
@@ -478,7 +479,8 @@
       }
       if (this.keyword) params.keyword = this.keyword;
 
-      API.student.resources(params).then(r => {
+      API.student.resources(params).then(RequestScope.guard(Router.current, r => {
+        if (!latestRead()) return;
         const box = U.$('#resGrid');
         if (!box) return;
 
@@ -537,30 +539,30 @@
         box.innerHTML = items.length ? items.map(R.res).join('') : emptyHtml;
 
         const clearBtn = U.$('#clearKpFilter');
-        if (clearBtn) clearBtn.addEventListener('click', () => this.selectMode('all'));
+        if (clearBtn) clearBtn.addEventListener('click', RequestScope.guard(Router.current, () => this.selectMode('all')));
 
-        U.$$('.res', box).forEach(c => c.addEventListener('click', () => {
+        U.$$('.res', box).forEach(c => c.addEventListener('click', RequestScope.guard(Router.current, () => {
           const res = items.find(x => x.resId === c.dataset.res);
           if (!res || !res.url) {
             Modal.open({ title: '资源不可用', body: '<p class="t-dim">该资源暂无文件，请联系教师上传。</p>', footer: '<button class="btn" data-close>关闭</button>' });
             return;
           }
-          API.student.resourceView({ resId: res.resId }).catch(() => {}); // 记录观看次数，失败静默
+          API.student.resourceView({ resId: res.resId }).catch(RequestScope.guard(Router.current, () => {})); // 记录观看次数，失败静默
           this.openResource(res);
-        }));
-      });
+        })));
+      }));
     },
 
     /* --- 打开资源（带进度续看） --- */
     openResource(res) {
       if (res.type === 'video') {
         API.student.resourceProgress(res.resId)
-          .then(pr => this._showVideoModal(res, pr))
-          .catch(() => this._showVideoModal(res, null));
+          .then(RequestScope.guard(Router.current, pr => this._showVideoModal(res, pr)))
+          .catch(RequestScope.guard(Router.current, () => this._showVideoModal(res, null)));
       } else if (res.type === 'doc' || res.type === 'ppt') {
         API.student.resourceProgress(res.resId)
-          .then(pr => this._openDoc(res, pr))
-          .catch(() => this._openDoc(res, null));
+          .then(RequestScope.guard(Router.current, pr => this._openDoc(res, pr)))
+          .catch(RequestScope.guard(Router.current, () => this._openDoc(res, null)));
       } else {
         Modal.open({
           title: res.title,
@@ -577,6 +579,7 @@
           未看完的视频自动定位到记录点续播，进度条上同时标出记录点位置（可点击跳转）；
        3) 上报带 watchedDelta（本轮真实播放秒数），今日学习时长只统计真正看的时间。 */
     _showVideoModal(res, pr) {
+      const current = RequestScope.capture(Router.current);
       const self = this;
       const bookmark = (pr && pr.position > 0) ? Math.floor(pr.position) : 0;   // 记录点（秒）
       const wasCompleted = !!(pr && pr.progress >= 100);
@@ -613,6 +616,7 @@
         </div>`;
       const footer = `<a class="btn btn--primary" href="${U.esc(res.url)}" download>下载视频</a><button class="btn" data-close>关闭</button>`;
 
+      let closed = false;
       let ready = false;     // 是否已完成整体加载：加载期间一律不写进度
       let watched = 0;       // 本轮上报周期内真实播放的秒数
       let lastPos = null;    // 上一帧播放位置，用于累加 watched（拖动会被过滤）
@@ -622,6 +626,7 @@
       let queued = false;    // 上报期间又被请求保存 → 结束后补一次
 
       const save = (force) => {
+        if (closed || !current()) return;
         const v = rvEl;
         if (!v || !ready) return;
         // 串行上报：并发请求会同时命中后端「先查后插」，把同一资源写成两行
@@ -637,16 +642,17 @@
         saving = true;
         API.student.saveResourceProgress(res.resId, {
           progress, position: pos, watchedDelta: delta,
-        }).then(() => {
+        }).then(RequestScope.guard(Router.current, () => {
           watched -= delta; if (watched < 0) watched = 0;
-        }).catch(() => {}).then(() => {
+        })).catch(RequestScope.guard(Router.current, () => {})).then(RequestScope.guard(Router.current, () => {
           saving = false;
           if (queued) { queued = false; save(true); }   // 期间被要求保存过 → 补一次
-        });
+        }));
       };
 
       Modal.open({
         title: res.title, body, footer,
+        onClose() { save(true); closed = true; if (rvEl) { rvEl.pause(); rvEl.removeAttribute('src'); rvEl.load(); } },
         onMount(ov) {
           const v = ov.querySelector('#rv');
           rvEl = v;
@@ -682,11 +688,11 @@
           };
 
           // ---- 加载阶段：整段缓冲完成才允许播放与记录 ----
-          const slowTimer = setTimeout(() => {
+          const slowTimer = setTimeout(RequestScope.guard(Router.current, () => {
             if (ready) return;
             if (forceBtn) forceBtn.hidden = false;
             if (loadHint) loadHint.textContent = '网络较慢：可继续等待完整加载，或直接播放（学习记录可能不准）';
-          }, 10000);
+          }), 10000);
 
           const beginPlay = () => {
             clearTimeout(slowTimer);
@@ -702,7 +708,7 @@
             lastPos = v.currentTime || 0;
             paintPosition();
             save(true);
-            v.play().catch(() => {});
+            v.play().catch(RequestScope.guard(Router.current, () => {}));
           };
 
           const markReady = () => {   // 完成整体加载：收起遮罩 → 定位记录点 → 播放
@@ -722,7 +728,7 @@
             return { dur, buffered };
           };
 
-          v.addEventListener('loadedmetadata', () => {
+          v.addEventListener('loadedmetadata', RequestScope.guard(Router.current, () => {
             totalSec = (v.duration && isFinite(v.duration)) ? Math.floor(v.duration) : 0;
             if (durEl && totalSec) durEl.textContent = fmt(totalSec);
             if (markEl && totalSec && bookmark > 0 && bookmark < totalSec - 1) {
@@ -733,21 +739,21 @@
             }
             paintPosition();
             checkLoaded();
-          });
-          v.addEventListener('progress', checkLoaded);
-          v.addEventListener('loadeddata', checkLoaded);
-          v.addEventListener('canplay', checkLoaded);
-          v.addEventListener('canplaythrough', () => {
+          }));
+          v.addEventListener('progress', RequestScope.guard(Router.current, checkLoaded));
+          v.addEventListener('loadeddata', RequestScope.guard(Router.current, checkLoaded));
+          v.addEventListener('canplay', RequestScope.guard(Router.current, checkLoaded));
+          v.addEventListener('canplaythrough', RequestScope.guard(Router.current, () => {
             // 浏览器判定「可以顺畅播完」：再给 5s 把余量补满，仍不满则直接开始
             checkLoaded();
-            setTimeout(() => { if (!ready) markReady(); }, 5000);
-          });
-          v.addEventListener('durationchange', () => {
+            setTimeout(RequestScope.guard(Router.current, () => { if (!ready) markReady(); }), 5000);
+          }));
+          v.addEventListener('durationchange', RequestScope.guard(Router.current, () => {
             totalSec = (v.duration && isFinite(v.duration)) ? Math.floor(v.duration) : 0;
             if (durEl && totalSec) durEl.textContent = fmt(totalSec);
             checkLoaded();
-          });
-          v.addEventListener('timeupdate', () => {
+          }));
+          v.addEventListener('timeupdate', RequestScope.guard(Router.current, () => {
             const t = v.currentTime || 0;
             // 只累计「正常推进」的播放时间：暂停、拖动、跳转都不计
             if (ready && lastPos !== null && !v.paused && !v.seeking) {
@@ -758,28 +764,28 @@
             paintPosition();
             const now = Date.now();
             if (!v._lastSave || now - v._lastSave > 2000) { v._lastSave = now; save(); }
-          });
-          v.addEventListener('seeking', () => { lastPos = null; });
-          v.addEventListener('seeked', () => { lastPos = v.currentTime || 0; paintPosition(); save(true); });
-          v.addEventListener('pause', () => { setTimeout(() => save(true), 200); });
-          v.addEventListener('ended', () => {
+          }));
+          v.addEventListener('seeking', RequestScope.guard(Router.current, () => { lastPos = null; }));
+          v.addEventListener('seeked', RequestScope.guard(Router.current, () => { lastPos = v.currentTime || 0; paintPosition(); save(true); }));
+          v.addEventListener('pause', RequestScope.guard(Router.current, () => { setTimeout(RequestScope.guard(Router.current, () => save(true)), 200); }));
+          v.addEventListener('ended', RequestScope.guard(Router.current, () => {
             try { v.currentTime = v.duration || 0; } catch (e) {}
             paintPosition();
             save(true);
-          });
-          v.addEventListener('error', () => {
+          }));
+          v.addEventListener('error', RequestScope.guard(Router.current, () => {
             if (loadTitle) loadTitle.textContent = '视频加载失败';
             if (loadHint) loadHint.textContent = '文件可能已被删除或暂不可访问，请稍后重试或联系教师。';
-          });
+          }));
 
           // 「网络较慢」逃生入口：跳过完整加载
-          if (forceBtn) forceBtn.addEventListener('click', () => {
+          if (forceBtn) forceBtn.addEventListener('click', RequestScope.guard(Router.current, () => {
             if (forceBtn) forceBtn.hidden = true;
             markReady();
-          });
+          }));
 
           // 点击进度条跳转（顺带把 watched 清零，避免跳转被算成学习时长）
-          if (track) track.addEventListener('click', e => {
+          if (track) track.addEventListener('click', RequestScope.guard(Router.current, e => {
             const dur = v.duration;
             if (!dur || !isFinite(dur)) { Toast.warn('视频尚未加载完成', '请等加载完成后再跳转'); return; }
             const rect = track.getBoundingClientRect();
@@ -789,17 +795,19 @@
             lastPos = target;
             paintPosition();
             if (ready) save(true);
-          });
+          }));
 
-          ov.addEventListener('click', e => {
+          ov.addEventListener('click', RequestScope.guard(Router.current, e => {
             if (e.target === ov || e.target.closest('[data-close]')) { save(true); self.load(); }
-          }, true);
+          }), true);
         }
       });
     },
 
     /* --- 文档/课件：定位上次页码 + 记录进度 --- */
     async _openDoc(res, pr) {
+      const _requestCurrent = RequestScope.capture(Router.current);
+
       const self = this;
       const savedPage = Math.max(0, parseInt(pr && pr.position, 10) || 0);
       const knownPageCount = parseInt(res.pages, 10) || 0;
@@ -809,9 +817,9 @@
       if (/\.pptx?$/i.test(res.url || '')) {
         const candidate = res.url + '.preview.pdf';
         try {
-          const response = await fetch(candidate, { method: 'HEAD' });
+          const response = await RequestScope.wait(fetch(candidate, { method: 'HEAD' }), _requestCurrent);
           if (response.ok && /application\/pdf/i.test(response.headers.get('content-type') || '')) previewUrl = candidate;
-        } catch (_) { /* 旧课件或缺失预览仍提供原文件下载。 */ }
+        } catch (_) { if (!_requestCurrent()) return;  /* 旧课件或缺失预览仍提供原文件下载。 */ }
       }
 
       if (previewUrl) {
@@ -828,11 +836,12 @@
         const headerActions = `<button class="btn btn--sm btn--primary resource-reader__fullscreen" type="button" id="rdFullscreen" aria-pressed="false" aria-controls="rd" title="全屏阅读">全屏阅读</button>`;
         const footer = `<a class="btn btn--primary" href="${U.esc(previewUrl)}" target="_blank" rel="noopener noreferrer">在新窗口打开</a><a class="btn" href="${U.esc(res.url)}" download>下载原文件</a><button class="btn" data-close>关闭</button>`;
         const save = (page) => {
+          if (!_requestCurrent()) return;
           page = parseInt(page, 10) || 0;
           API.student.saveResourceProgress(res.resId, {
             progress: res.pages ? Math.min(100, Math.round(page / res.pages * 100)) : 0,
             position: page
-          }).catch(() => {});
+          }).catch(RequestScope.guard(Router.current, () => {}));
         };
         let cleanupReader = () => {};
         Modal.open({
@@ -847,21 +856,23 @@
               fullButton.title = fullButton.textContent;
               fullButton.setAttribute('aria-pressed', String(active));
             };
-            fullButton.addEventListener('click', async () => {
+            fullButton.addEventListener('click', RequestScope.guard(Router.current, async () => {
+              const _requestCurrent = RequestScope.capture(Router.current);
+
               if (document.fullscreenElement === ov) {
-                await document.exitFullscreen().catch(() => {});
+                await RequestScope.wait(document.exitFullscreen().catch(RequestScope.guard(Router.current, () => {})), _requestCurrent);
               } else if (ov.classList.contains('resource-reader--expanded')) {
                 ov.classList.remove('resource-reader--expanded');
               } else {
                 try {
                   if (!ov.requestFullscreen) throw new Error('Fullscreen unavailable');
-                  await ov.requestFullscreen();
-                } catch (_) {
+                  await RequestScope.wait(ov.requestFullscreen(), _requestCurrent);
+                } catch (_) { if (!_requestCurrent()) return;
                   ov.classList.add('resource-reader--expanded');
                 }
               }
               syncFullscreen();
-            });
+            }));
             const onKeydown = e => {
               if (e.key === 'Escape') {
                 ov.classList.remove('resource-reader--expanded');
@@ -896,32 +907,31 @@
               target.searchParams.set('_reader_jump', `${page}-${Date.now()}`);
               target.hash = `page=${page}`;
               if (pageStatus) pageStatus.textContent = `正在打开第 ${page} 页…`;
-              frame.addEventListener('load', () => {
+              frame.addEventListener('load', RequestScope.guard(Router.current, () => {
                 if (pageStatus && currentPage === page) {
                   pageStatus.textContent = `共 ${knownPageCount || '?'} 页 · 当前第 ${page} 页`;
                 }
-              }, { once: true });
+              }), { once: true });
               frame.src = target.toString();
               currentPage = page;
               save(page);
             };
             if (inp) {
-              inp.addEventListener('input', () => {
+              inp.addEventListener('input', RequestScope.guard(Router.current, () => {
                 if (inp.value !== '') normalizePageInput(false);
-              });
-              inp.addEventListener('change', () => normalizePageInput(true));
-              inp.addEventListener('blur', () => normalizePageInput(true));
-              inp.addEventListener('keydown', e => {
+              }));
+              inp.addEventListener('change', RequestScope.guard(Router.current, () => normalizePageInput(true)));
+              inp.addEventListener('blur', RequestScope.guard(Router.current, () => normalizePageInput(true)));
+              inp.addEventListener('keydown', RequestScope.guard(Router.current, e => {
                 if (e.key === 'Enter') { e.preventDefault(); jumpToPage(); }
-              });
+              }));
             }
-            if (jb) jb.addEventListener('click', jumpToPage);
+            if (jb) jb.addEventListener('click', RequestScope.guard(Router.current, jumpToPage));
             cleanupReader = () => {
               document.removeEventListener('fullscreenchange', syncFullscreen);
               document.removeEventListener('keydown', onKeydown);
-              if (document.fullscreenElement === ov) document.exitFullscreen().catch(() => {});
-              save(currentPage);
-              self.load();
+              if (document.fullscreenElement === ov) document.exitFullscreen().catch(RequestScope.guard(Router.current, () => {}));
+              if (_requestCurrent()) { save(currentPage); self.load(); }
             };
           }
         });
@@ -958,13 +968,13 @@
               API.student.saveResourceProgress(res.resId, {
                 progress: res.pages ? Math.min(100, Math.round(p / res.pages * 100)) : 0,
                 position: p
-              }).catch(() => {});
-              if (sb) { sb.textContent = '已保存 ✓'; setTimeout(() => { sb.textContent = '保存进度'; }, 1500); }
+              }).catch(RequestScope.guard(Router.current, () => {}));
+              if (sb) { sb.textContent = '已保存 ✓'; setTimeout(RequestScope.guard(Router.current, () => { sb.textContent = '保存进度'; }), 1500); }
             };
-            if (sb) sb.addEventListener('click', save);
-            ov.addEventListener('click', e => {
+            if (sb) sb.addEventListener('click', RequestScope.guard(Router.current, save));
+            ov.addEventListener('click', RequestScope.guard(Router.current, e => {
               if (e.target === ov || e.target.closest('[data-close]')) { if (inp) save(); self.load(); }
-            }, true);
+            }), true);
           }
         });
       }

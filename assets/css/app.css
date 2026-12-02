@@ -208,31 +208,54 @@
   width: 100%;
   max-width: none;
   padding: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid rgba(255, 255, 255, .72);
   border-radius: 12px;
-  background: var(--surface);
+  background: rgba(255, 255, 255, .38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .75),
+    0 10px 28px -18px rgba(79, 70, 229, .45);
+  backdrop-filter: blur(16px) saturate(1.35);
+  -webkit-backdrop-filter: blur(16px) saturate(1.35);
   animation: streakCalIn .28s ease;
 }
 .frontier-feed__head {
-  display: flex; align-items: baseline; gap: 8px;
+  display: flex; align-items: center; gap: 8px;
   margin-bottom: 10px;
 }
-.frontier-feed__head b { font-size: 13px; }
-.frontier-feed__list {
-  display: flex; flex-flow: row nowrap; align-items: stretch; gap: 12px;
-  flex: 0 0 auto; min-width: 0; min-height: 0; width: 100%;
-  overflow-x: auto; overflow-y: hidden;
-  scroll-snap-type: x proximity; scroll-padding-inline: 0;
-  overscroll-behavior-x: contain; scrollbar-width: thin;
-  padding-bottom: 8px;
+.frontier-feed__head b { font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
+.frontier-feed__head .btn { flex: 0 0 auto; white-space: nowrap; }
+.share-history { display: flex; flex-direction: column; gap: 8px; }
+.share-history__item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  width: 100%; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--surface-2); cursor: pointer; text-align: left;
 }
-.frontier-feed__list::-webkit-scrollbar { height: 8px; }
+.share-history__item b { font-size: 14px; line-height: 1.45; }
+.share-history__item span { font-size: 12px; color: var(--text-3); }
+.share-history__item.is-read { opacity: .72; }
+.share-history__item:hover { border-color: var(--brand-400); }
+.frontier-feed__list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: 100px;
+  align-content: start;
+  gap: 10px;
+  flex: 0 0 auto; min-width: 0; width: 100%;
+  min-height: 210px;
+  max-height: 210px;
+  overflow-x: hidden; overflow-y: auto;
+  scroll-snap-type: y proximity;
+  overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable;
+}
+.frontier-feed__list > p { grid-column: 1 / -1; margin: 0; }
+.frontier-feed__list::-webkit-scrollbar { width: 8px; height: 8px; }
 .frontier-feed__list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 .frontier-feed__item {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
-  flex: 0 0 220px; width: 220px; height: 180px; min-width: 0; max-width: none;
-  box-sizing: border-box; padding: 16px; border: 1px solid var(--border);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  width: auto; height: 100px; min-width: 0; max-width: none;
+  box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border);
   border-radius: 10px; background: var(--surface-2); cursor: pointer; text-align: left;
+  overflow: hidden;
   scroll-snap-align: start;
   animation: frontierItemIn .35s ease both;
   transition: background .18s ease, border-color .18s ease;
@@ -245,8 +268,8 @@
   border-color: rgba(100, 116, 139, .16);
 }
 .frontier-feed__item b {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; flex-shrink: 0;
-  overflow: hidden; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; flex-shrink: 0;
+  overflow: hidden; overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.4;
 }
 .frontier-feed__item span {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -584,21 +607,50 @@
 .todo__main b { display: block; font-size: 14.5px; font-weight: 600; }
 .todo__main span { font-size: 13px; color: var(--text-3); }
 
+/* ---------- 管理端运行总览 ---------- */
+.overview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.overview-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; text-align: left;
+  min-height: 180px; padding: 16px; border: 1px solid var(--border); border-radius: 16px;
+  background: var(--surface); cursor: pointer;
+}
+.overview-card:hover:not(:disabled) { border-color: var(--brand-400); }
+.overview-card:disabled { cursor: default; opacity: .72; }
+.overview-card__num { font-size: 28px; font-weight: 700; line-height: 1; }
+.overview-card__num small { margin-left: 4px; font-size: 13px; font-weight: 500; color: var(--text-3); }
+.overview-card ul { margin: 0; padding-left: 18px; color: var(--text-2); font-size: 13px; line-height: 1.6; }
+@media (max-width: 1100px) { .overview-grid { grid-template-columns: 1fr; } }
+
 /* ---------- 知识图谱 ---------- */
 .graph-toolbar {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 11px 16px; border-bottom: 1px solid var(--border-soft);
-  background: var(--surface-2);
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 14px 18px; border-bottom: 1px solid var(--border-soft);
+  background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface-2) 70%, var(--surface)));
 }
-.graph-box { position: relative; height: 520px; background:
-  linear-gradient(var(--grid-line) 1px, transparent 1px) 0 0/26px 26px,
-  linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) 0 0/26px 26px; }
+.graph-box {
+  position: relative; height: 520px; overflow: hidden;
+  background:
+    radial-gradient(880px 460px at 12% -10%, rgba(59,130,246,.10), transparent 58%),
+    radial-gradient(640px 380px at 100% 110%, rgba(139,92,246,.07), transparent 52%),
+    linear-gradient(var(--grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
+    var(--surface);
+}
+.graph-box::after {
+  content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 52%, rgba(15,42,74,.045) 100%);
+}
+.graph-box > div { z-index: 1; }
+.graph-box > .graph-legend { z-index: 6; }
 .graph-legend {
-  position: absolute; left: 14px; bottom: 14px; z-index: 5;
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  backdrop-filter: blur(8px);
-  border: 1px solid var(--border); border-radius: var(--r-md);
-  padding: 10px 12px; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px;
+  position: absolute; left: 16px; bottom: 16px; z-index: 5;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(15,42,74,.06);
+  padding: 12px 14px; font-size: 12px; letter-spacing: .01em;
+  display: flex; flex-direction: column; gap: 7px;
 }
 .graph-legend .row { gap: 7px; }
 .lg-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 10px; }
@@ -616,6 +668,8 @@
   display: grid; grid-template-columns: minmax(0, 1fr) 336px;
   align-items: stretch;
 }
+.graph-stage { position: relative; min-width: 0; min-height: 0; }
+#view-graph.fill .graph-stage { height: 100%; }
 .graph-layout .graph-box { height: 560px; border-right: 1px solid var(--border-soft); }
 
 /* 知识图谱视图：铺满可用区域（图谱占满剩余高度，重难点清单压到底部并自带滚动）
@@ -641,7 +695,18 @@
 .kp-side { display: flex; flex-direction: column; min-width: 0; background: var(--surface); }
 .kp-side__head { padding: 14px 16px 10px; border-bottom: 1px solid var(--border-soft); }
 .kp-side__head h3 { font-size: 16.5px; line-height: 1.4; margin-bottom: 8px; }
-.kp-side__empty { padding: 40px 18px; text-align: center; color: var(--text-3); font-size: 13.5px; line-height: 1.9; }
+.kp-side__empty { padding: 48px 22px; text-align: center; color: var(--text-3); font-size: 13px; line-height: 1.8; letter-spacing: .01em; }
+.kp-side__mark {
+  width: 44px; height: 44px; margin: 0 auto 14px; border-radius: 14px;
+  display: grid; place-items: center;
+  background: linear-gradient(160deg, rgba(59,130,246,.16), rgba(139,92,246,.08));
+  border: 1px solid rgba(59,130,246,.18);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.6);
+}
+.kp-side__mark i {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--brand-500);
+  box-shadow: 14px 0 0 rgba(59,130,246,.35), 7px 12px 0 rgba(139,92,246,.45);
+}
 .kp-tabs { display: flex; gap: 6px; padding: 10px 14px 0; }
 .kp-tabs button {
   flex: 1; height: 30px; border-radius: 8px; border: 1px solid var(--border);
@@ -1197,6 +1262,7 @@
 }
 .chat--empty .composer textarea { min-height: 72px; }
 .composer textarea::placeholder { color: var(--text-3); }
+.composer textarea.is-ghost { color: var(--text-3); }
 .composer textarea:focus { outline: none; }
 .composer__acts { display: flex; gap: 8px; align-items: center; width: 100%; }
 
@@ -1404,6 +1470,12 @@
 }
 
 /* ---------- 练习 / 题目 ---------- */
+.view.is-active#view-quiz { min-height: calc(100vh - 128px); }
+.quiz-screen { max-width: 880px; margin: 0 auto; }
+.quiz-screen .card { box-shadow: 0 16px 40px rgba(15, 42, 74, .06); }
+.quiz-screen .q-stem { font-size: 18px; line-height: 1.75; }
+.quiz-screen .opt { padding: 15px 16px; font-size: 15px; }
+
 .quiz-head {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   padding: 14px 18px; border-bottom: 1px solid var(--border-soft); background: var(--surface-2);
@@ -2593,8 +2665,9 @@ html.auth-skin body {
 #view-report.is-active {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  max-height: 100%;
+  /* .content 由内容撑高，使用视口高度才能让正文在卡片内部滚动。 */
+  height: calc(100dvh - var(--topbar-h) - 48px);
+  max-height: calc(100dvh - var(--topbar-h) - 48px);
   min-height: 0;
   overflow: hidden;
 }
@@ -2625,6 +2698,16 @@ html.auth-skin body {
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--brand-300) var(--surface-3);
+}
+.sr-page .card__head,
+.sr-page .sr-shortcuts { flex-shrink: 0; }
+#srPreview {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
+}
+@media (max-width: 760px) {
+  #srPreview { max-height: 65dvh; }
 }
 .sr-page .sr-main .card__body::-webkit-scrollbar,
 .sr-page .sr-side .card__body::-webkit-scrollbar { width: 6px; }

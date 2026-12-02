@@ -40,6 +40,8 @@ def retrieve_chunks(
     source_types: list[str] | None = None,
     top_k: int = 6,
     store: ChunkStore | None = None,
+    exclude_q_ids: set[str] | None = None,
+    role: str = "student",
 ) -> list[dict]:
     """按课程 + 章/知识点检索切片。
 
@@ -66,6 +68,12 @@ def retrieve_chunks(
         kp_ids=want_kps or None,
         source_types=source_types,
     )
+    from app.services.rag_sync import current_records
+    records = current_records(records, course_id, role=role)
+    if exclude_q_ids:
+        from app.services.exam_visibility import is_protected_hit
+        records = [rec for rec in records if not is_protected_hit(
+            {"q_id": rec.q_id, "source_type": rec.source_type, "extra": rec.extra}, exclude_q_ids)]
     if not records:
         return []
     query_vec = embed_texts([query])[0]

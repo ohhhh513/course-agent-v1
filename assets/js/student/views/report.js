@@ -19,7 +19,7 @@ function saveMyReportFile(file, fallbackName) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(RequestScope.guard(Router.current, () => URL.revokeObjectURL(url)), 1000);
 }
 
 function _srHtml(raw) {
@@ -57,6 +57,7 @@ const MyReport = {
     const el = U.$('#view-report');
     if (!el) return;
     this._viewingId = '';
+    this._generating = null;
     el.innerHTML = `
     <div class="sr-page">
       <div class="grid g-21 sr-body">
@@ -67,7 +68,7 @@ const MyReport = {
             <button class="btn btn--outline btn--sm" id="myExPdf" type="button" hidden>${icon('download')} 导出 PDF</button>
             <button class="btn btn--outline btn--sm" id="myExHtml" type="button" hidden>${icon('download')} 导出网页</button>
             <button class="btn btn--primary btn--sm" id="genMyReport" type="button">${icon('sparkle')} 生成报告</button></div>
-          <div class="card__body" id="srPreview">${U.skeleton ? U.skeleton(220) : ''}</div>
+          <div class="card__body" id="srPreview" tabindex="0" role="region" aria-label="学情报告预览">${U.skeleton ? U.skeleton(220) : ''}</div>
         </div>
         <div class="card sr-side">
           <div class="card__head"><h3>${icon('calendar')} 历史归档</h3>
@@ -83,9 +84,9 @@ const MyReport = {
       </div>
     </div>`;
 
-    U.$('#genMyReport').addEventListener('click', () => this.generate());
+    U.$('#genMyReport').addEventListener('click', RequestScope.guard(Router.current, () => this.generate()));
     U.$$('.sr-shortcuts [data-go]', el).forEach(b => {
-      b.addEventListener('click', () => Router.go(b.dataset.go));
+      b.addEventListener('click', RequestScope.guard(Router.current, () => Router.go(b.dataset.go)));
     });
     this._bindExport();
     this._paintEmpty('正在加载报告…', false);
@@ -108,21 +109,21 @@ const MyReport = {
       button.disabled = true;
       button.textContent = '生成中…';
       API.student.report.exportReport({ reportId, format })
-        .then(file => {
+        .then(RequestScope.guard(Router.current, file => {
           saveMyReportFile(file, `report_${reportId}.${format}`);
           Toast.ok(label + '已下载', '文件已保存到浏览器默认下载目录');
-        })
-        .catch(err => Toast.warn(label + '失败：' + (err && err.message || err)))
-        .finally(() => { button.disabled = false; button.innerHTML = original; });
+        }))
+        .catch(RequestScope.guard(Router.current, err => Toast.warn(label + '失败：' + (err && err.message || err))))
+        .finally(RequestScope.guard(Router.current, () => { button.disabled = false; button.innerHTML = original; }));
     };
     const pdf = U.$('#myExPdf'), html = U.$('#myExHtml');
     if (pdf && !pdf.dataset.bound) {
       pdf.dataset.bound = '1';
-      pdf.addEventListener('click', () => exportFile('pdf', '#myExPdf', 'PDF'));
+      pdf.addEventListener('click', RequestScope.guard(Router.current, () => exportFile('pdf', '#myExPdf', 'PDF')));
     }
     if (html && !html.dataset.bound) {
       html.dataset.bound = '1';
-      html.addEventListener('click', () => exportFile('html', '#myExHtml', '网页'));
+      html.addEventListener('click', RequestScope.guard(Router.current, () => exportFile('html', '#myExHtml', '网页')));
     }
   },
 
@@ -136,7 +137,7 @@ const MyReport = {
       ${showBtn !== false ? `<button class="btn btn--primary" type="button" id="srEmptyGen">${icon('sparkle')} 生成本次报告</button>` : ''}
     </div>`;
     const btn = U.$('#srEmptyGen');
-    if (btn) btn.addEventListener('click', () => this.generate());
+    if (btn) btn.addEventListener('click', RequestScope.guard(Router.current, () => this.generate()));
     this._setExportVisible(false);
   },
 
@@ -150,7 +151,7 @@ const MyReport = {
   loadArchive() {
     const listEl = U.$('#myRepList');
     if (!listEl) return Promise.resolve();
-    return API.student.report.list({}).then(r => {
+    return API.student.report.list({}).then(RequestScope.guard(Router.current, r => {
       const list = Array.isArray(r && r.list) ? r.list : [];
       this._archive = list;
       const badge = U.$('#srArcBadge');
@@ -167,11 +168,11 @@ const MyReport = {
             <p>${U.esc(rp.scope || '全课程')} · ${U.esc(rp.createdAt || '')} 生成 · ${rp.pages || 0} 页</p></div>
           <div class="list__trail"><span class="badge badge--ok">可查看</span></div>
         </div>`).join('');
-      U.$$('[data-rid]', listEl).forEach(b => b.addEventListener('click', () => this.openDetail(b.dataset.rid)));
+      U.$$('[data-rid]', listEl).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => this.openDetail(b.dataset.rid))));
       if (!this._viewingId && list[0]) this.openDetail(list[0].reportId);
-    }).catch(() => {
+    })).catch(RequestScope.guard(Router.current, () => {
       listEl.innerHTML = `<div class="empty" style="padding:30px;text-align:center">历史报告加载失败</div>`;
-    });
+    }));
   },
 
   generate() {
@@ -183,28 +184,32 @@ const MyReport = {
     const isCurrent = () => courseId === API.config.activeCourseId && login === JSON.stringify(Auth.getSession()) && Router.current === 'report';
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="tools__spinner" aria-hidden="true"></span> AI 分析中…'; }
     this._generating = API.student.report.generate()
-      .then(async r => {
+      .then(RequestScope.guard(Router.current, async r => {
+        const _requestCurrent = RequestScope.capture(Router.current);
+
         const reportId = r && r.reportId;
         if (!reportId) { if (isCurrent()) Toast.warn('报告生成失败，请稍后重试'); return false; }
         if (isCurrent()) {
           Toast.ok('报告已生成');
           this._viewingId = reportId;
-          await this.loadArchive();
-          if (isCurrent()) await this.openDetail(reportId);
+          await RequestScope.wait(this.loadArchive(), _requestCurrent);
+          if (isCurrent()) await RequestScope.wait(this.openDetail(reportId), _requestCurrent);
         }
         return true;
-      })
-      .catch(err => { if (isCurrent()) Toast.warn('报告生成失败：' + (err && err.message || err)); return false; })
-      .finally(() => {
+      }))
+      .catch(RequestScope.guard(Router.current, err => { if (isCurrent()) Toast.warn('报告生成失败：' + (err && err.message || err)); return false; }))
+      .finally(RequestScope.guard(Router.current, () => {
         this._generating = null;
         if (btn) { btn.disabled = false; btn.innerHTML = `${icon('sparkle')} 生成报告`; }
-      });
+      }));
     return this._generating;
   },
 
   openDetail(reportId) {
+      const latestRead = RequestScope.begin('report-detail');
     const courseId = API.config.activeCourseId, login = JSON.stringify(Auth.getSession());
-    return API.student.report.detail({ reportId }).then(raw => {
+    return API.student.report.detail({ reportId }).then(RequestScope.guard(Router.current, raw => {
+        if (!latestRead()) return;
       if (courseId !== API.config.activeCourseId || login !== JSON.stringify(Auth.getSession()) || Router.current !== 'report') return;
       const painted = _srHtml(raw);
       if (painted.error) return Toast.warn(painted.error);
@@ -212,6 +217,7 @@ const MyReport = {
       const preview = U.$('#srPreview');
       if (preview) {
         preview.innerHTML = painted.html;
+        preview.scrollTop = 0;
         this._setExportVisible(true);
         this._bindExport();
         U.$$('#myRepList [data-rid]').forEach(item => {
@@ -232,18 +238,18 @@ const MyReport = {
             button.disabled = true;
             button.textContent = '生成中…';
             API.student.report.exportReport({ reportId, format })
-              .then(file => {
+              .then(RequestScope.guard(Router.current, file => {
                 saveMyReportFile(file, `report_${reportId}.${format}`);
                 Toast.ok(label + '已下载', '文件已保存到浏览器默认下载目录');
-              })
-              .catch(err => Toast.warn(label + '失败：' + (err && err.message || err)))
-              .finally(() => { button.disabled = false; button.innerHTML = original; });
+              }))
+              .catch(RequestScope.guard(Router.current, err => Toast.warn(label + '失败：' + (err && err.message || err))))
+              .finally(RequestScope.guard(Router.current, () => { button.disabled = false; button.innerHTML = original; }));
           };
-          U.$('#myExPdf', ov).addEventListener('click', () => exportFile('pdf', '#myExPdf', 'PDF'));
-          U.$('#myExHtml', ov).addEventListener('click', () => exportFile('html', '#myExHtml', '网页'));
+          U.$('#myExPdf', ov).addEventListener('click', RequestScope.guard(Router.current, () => exportFile('pdf', '#myExPdf', 'PDF')));
+          U.$('#myExHtml', ov).addEventListener('click', RequestScope.guard(Router.current, () => exportFile('html', '#myExHtml', '网页')));
         }
       });
-    }).catch(err => Toast.warn('报告加载失败：' + (err && err.message || err)));
+    })).catch(RequestScope.guard(Router.current, err => { if (latestRead()) Toast.warn('报告加载失败：' + (err && err.message || err)); }));
   }
 };
 

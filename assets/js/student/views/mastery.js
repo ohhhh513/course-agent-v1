@@ -46,7 +46,7 @@
       </div>`;
 
       // 指标
-      API.student.dashboard().then(d => {
+      API.student.dashboard().then(RequestScope.guard(Router.current, d => {
         const m = d.coreMetrics;
         const totalKp = m.totalKpCount || 0;
         const masteredKp = m.masteredKpCount || 0;
@@ -64,7 +64,7 @@
         U.$$('[data-cnt]', el).forEach(s => U.countUp(s, +s.dataset.cnt, 1));
 
         // 资源学习进度
-        API.student.resourceStats().then(rs => {
+        API.student.resourceStats().then(RequestScope.guard(Router.current, rs => {
           const typeName = { video: '教学视频', ppt: '教学课件', doc: '教材文献', quiz: '题库' };
           const recent = (Array.isArray(rs.recent) ? rs.recent : []).slice(0, 5);
           U.$('#rsAvgBadge').textContent = `平均 ${rs.avgProgress}%`;
@@ -104,21 +104,21 @@
               ResourceView._pendingResId = row.dataset.res;
               Router.go('resource');
             };
-            row.addEventListener('click', go);
-            row.addEventListener('keydown', e => {
+            row.addEventListener('click', RequestScope.guard(Router.current, go));
+            row.addEventListener('keydown', RequestScope.guard(Router.current, e => {
               if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
-            });
+            }));
           });
-        }).catch(() => {
+        })).catch(RequestScope.guard(Router.current, () => {
           U.$('#rsBody').innerHTML = `<div class="empty empty--sm">${icon('alert')}<b>加载失败</b></div>`;
-        });
+        }));
 
         // 「薄弱点清单」卡片已于 2026-09-24 移除：同一批薄弱点在练习页（横幅 + 靶向强化建议）
         // 与预警页都已呈现，此处是重复的第三处入口。
-      });
+      }));
 
       // 矩阵（按章节可折叠）
-      API.student.masteryMatrix().then(list => {
+      API.student.masteryMatrix().then(RequestScope.guard(Router.current, list => {
         const box = U.$('#matrixBox');
         box.innerHTML = list.map((ch, ci) => `
           <div class="mx-group" data-ch="${ci}">
@@ -126,7 +126,7 @@
               <span class="mx-caret">${icon('chevronRight')}</span>
               <span class="mx-ch-name">${U.esc(ch.chapter)}</span>
               <span class="spacer"></span>
-              <span class="fz-11 t-dim">章节完成率 <b class="mono">${ch.completionRate}%</b> · 知识掌握率 <b class="mono">${ch.quizMasteryRate ?? 0}%</b></span>
+              <span class="fz-11 t-dim">章节完成率 <b class="mono">${ch.completionRate}%</b> · 已作答知识点平均正确率 <b class="mono">${ch.quizMasteryRate == null ? '暂无作答' : ch.quizMasteryRate + '%'}</b></span>
             </button>
             <div class="mx-body">
               ${ch.items.map(k => `
@@ -140,10 +140,10 @@
                     ${U.bar(k.completion, k.completion >= 100 ? 'excellent' : k.completion > 0 ? 'fair' : 'none', 'sm')}
                   </div>
                   <div class="mx-cell">
-                    <div class="mx-cell__top"><span class="t-dim">掌握</span><span>${k.quizMastery ?? 0}%</span></div>
+                    <div class="mx-cell__top"><span class="t-dim">答题正确率</span><span>${k.quizMastery == null ? '暂无作答' : k.quizMastery + '%'}</span></div>
                     ${U.bar(k.quizMastery ?? 0, k.quizMastery >= 80 ? 'excellent' : k.quizMastery >= 60 ? 'good' : k.quizMastery >= 40 ? 'fair' : k.quizMastery > 0 ? 'weak' : 'none', 'sm')}
                   </div>
-                  <div class="fz-12 t-dim mono">${k.questions ? k.correct + '/' + k.questions : '—'}</div>
+                  <div class="fz-12 t-dim mono" title="${U.esc(k.accuracyBasis || '')}">${k.questions ? '最近答对 ' + k.correct + '/' + k.questions + ' 题' : '暂无作答'}</div>
                   <div><span class="badge ${U.levelBadge[k.level]}">${U.levelName[k.level]}</span></div>
                 </div>`).join('')}
             </div>
@@ -157,15 +157,15 @@
           const collapsed = U.$$('.mx-group.is-collapsed', box).length;
           allBtn.textContent = (collapsed === 0) ? '全部折叠' : '全部展开';
         };
-        U.$$('.mx-toggle', box).forEach(btn => btn.addEventListener('click', () => {
+        U.$$('.mx-toggle', box).forEach(btn => btn.addEventListener('click', RequestScope.guard(Router.current, () => {
           const g = btn.closest('.mx-group');
           const isCollapsed = g.classList.toggle('is-collapsed');
           btn.setAttribute('aria-expanded', String(!isCollapsed));
           syncToggleAll();
-        }));
+        })));
         // 全部折叠 / 展开
         const allBtn = U.$('#mxToggleAll');
-        if (allBtn) allBtn.addEventListener('click', () => {
+        if (allBtn) allBtn.addEventListener('click', RequestScope.guard(Router.current, () => {
           const anyExpanded = U.$$('.mx-group:not(.is-collapsed)', box).length > 0;
           U.$$('.mx-group', box).forEach(g => {
             g.classList.toggle('is-collapsed', anyExpanded);
@@ -173,7 +173,7 @@
             if (t) t.setAttribute('aria-expanded', String(!anyExpanded));
           });
           allBtn.textContent = anyExpanded ? '全部展开' : '全部折叠';
-        });
+        }));
 
         // 点击知识点行 → 跳转至学习资源中心并定位到该 KP
         U.$$('.mx-row', box).forEach(row => {
@@ -183,16 +183,16 @@
             ResourceView._pendingKp = kpName;
             Router.go('resource');
           };
-          row.addEventListener('click', go);
-          row.addEventListener('keydown', e => {
+          row.addEventListener('click', RequestScope.guard(Router.current, go));
+          row.addEventListener('keydown', RequestScope.guard(Router.current, e => {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
-          });
+          }));
         });
-      });
+      }));
 
       // 成长轨迹（「能力目标达成度」雷达卡已于 2026-09-24 移除：目标图谱未实现，
       // 6 个维度恒为 0，只剩硬编码的「目标基线」有值）
-      API.student.growth().then(d => {
+      API.student.growth().then(RequestScope.guard(Router.current, d => {
         const box = U.$('#growthChart');
         if (!box) return;
         if (!d || !d.xAxis || !d.xAxis.length) {
@@ -200,10 +200,10 @@
           return;
         }
         Charts.line('#growthChart', d, { area: true, max: 100, fmt: '{value}%' });
-      });
+      }));
 
       // 对比
-      API.student.compare().then(c => {
+      API.student.compare().then(RequestScope.guard(Router.current, c => {
         U.$('#rankBadge').textContent = `班级第 ${c.myRank} / ${c.totalStudents} 名（前 ${100 - c.percentile}%）`;
         Charts.groupBar('#compareChart', {
           categories: c.items.slice(0, 4).map(i => i.metric),
@@ -221,7 +221,7 @@
             <td class="t-right num t-dim">${i.classAvg}</td>
             <td class="t-right num ${i.diff >= 0 ? 't-ok' : 't-danger'}">${i.diff > 0 ? '+' : ''}${i.diff}</td>
           </tr>`).join('')}</tbody>`;
-      });
+      }));
     }
   };
 

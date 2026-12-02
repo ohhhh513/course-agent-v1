@@ -247,10 +247,11 @@ const Charts = (function () {
           },
           lineStyle: {
             color: lc,
-            width: l.relation === 'pre' ? 1.5 : 0.9,
-            curveness: 0.14,
-            opacity: hide ? 0 : 0.62,
-            type: l.relation === 'parallel' ? 'dashed' : 'solid'
+            width: l.relation === 'pre' ? 1.35 : 1,
+            curveness: 0.22,
+            opacity: hide ? 0 : 0.48,
+            type: l.relation === 'parallel' ? 'dashed' : 'solid',
+            cap: 'round'
           }
         };
       });
@@ -310,8 +311,8 @@ const Charts = (function () {
       const hidden = hiddenCats.has((data.categories[n.category] || {}).name);
       const item = Object.assign({}, n, {
         value: val,
-        symbolSize: n.category === 0 && !isKnowledge ? 46 : (n.isKey ? 34 : 26),
-        label: { show: (!isKnowledge || n.isKey || n.category === 0 || n.category === 4) && !hidden },
+        symbolSize: n.category === 0 && !isKnowledge ? 48 : (n.isKey ? 40 : 30),
+        label: { show: !hidden },
         // 节点标签防重叠放在「节点」上（而不是 series.labelLayout）：
         // series 级会把连线关系标签也卷进 LabelManager，导致「前置/进阶…」丢失
         // graph 视图组平移而错位到画布原点。逐节点配置即可只作用于节点标签。
@@ -323,9 +324,11 @@ const Charts = (function () {
           // ⚠️ 隐藏必须写进 itemStyle.opacity：数据项顶层 opacity 会被模型接受
           // （getItemModel().get('opacity')===0）但**不参与渲染**（像素取证实测节点原样画出）
           opacity: hidden ? 0 : 1,
-          borderColor: n.isKey ? t.warn : 'transparent',
-          borderWidth: n.isKey ? 2 : 0,
-          shadowBlur: 12, shadowColor: color + '55'
+          borderColor: n.isKey ? t.warn : t.surface,
+          borderWidth: n.isKey ? 3 : 3,
+          shadowBlur: n.isKey ? 18 : 14,
+          shadowOffsetY: 5,
+          shadowColor: n.isKey ? 'rgba(245,158,11,.28)' : 'rgba(15,42,74,.14)'
         }
       });
       // 有教师坐标时写入 ECharts 坐标（layout:none）
@@ -386,21 +389,22 @@ const Charts = (function () {
             layoutAnimation: false
           },
           label: {
-            show: !isKnowledge, position: 'bottom', distance: 8, color: t.text, fontSize: 11.5,
-            backgroundColor: t.surface, borderColor: t.border, borderWidth: 1, borderRadius: 4, padding: [2, 5],
-            formatter: (p) => p.data.name.length > 10 ? p.data.name.slice(0, 10) + '…' : p.data.name
+            show: !isKnowledge, position: 'bottom', distance: 7, color: t.text, fontSize: 11, fontWeight: 500,
+            backgroundColor: t.surface, borderColor: t.border, borderWidth: 1, borderRadius: 999, padding: [3, 8],
+            formatter: (p) => p.data.name.length > 8 ? p.data.name.slice(0, 8) + '…' : p.data.name
           },
           // 注意：series.labelLayout 会把连线（edge）标签也纳入 LabelManager 接管，
           // 导致关系标签丢失 graph 视图组的平移而错位到画布原点，故改为逐节点配置（见下方 data.labelLayout）
 
           emphasis: {
             focus: 'adjacency',
-            scale: 1.08,
-            label: { show: true, fontSize: 12.5, fontWeight: 'bold' },
-            lineStyle: { width: 2.3 }
+            scale: 1.06,
+            itemStyle: { shadowBlur: 22, borderWidth: 3 },
+            label: { show: true, fontSize: 12.5, fontWeight: 600 },
+            lineStyle: { width: 2, opacity: 0.9 }
           },
           edgeSymbol: ['none', 'arrow'],
-          edgeSymbolSize: 5.5,
+          edgeSymbolSize: 7,
           data: buildNodes(t),
           links: buildLinks(t, activeEdges())
         }]

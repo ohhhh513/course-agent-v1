@@ -47,9 +47,15 @@ def _citations_from_turn(turn: dict) -> list[dict]:
 
 def _log_tool(ctx: ToolContext, name: str, args: dict, result) -> dict:
     """记一条工具调用日志；写操作被闸门拦下时标成「待批准」（P2c）。"""
+    from .conversation_context import observe
+    observe(ctx, name, args, result)
     entry = {"kind": "tool", "name": name, "args": args, "ok": tool_ok(result)}
     if isinstance(result, dict) and result.get("pending"):
         entry["pending"] = True
+    if isinstance(result, dict) and result.get("needsChoice"):
+        entry["needsChoice"] = True
+    if name in ("save_question_draft", "save_question_batch") and isinstance(result, dict):
+        entry["result"] = {k: result[k] for k in ("draft_id", "draft_ids", "status") if k in result}
     ctx.tool_log.append(entry)
     return entry
 
@@ -74,8 +80,8 @@ def action_events(ctx: ToolContext) -> list[Event]:
     return [{"type": "action", "actions": actions}] if actions else []
 
 
-def persist_side_effects(store: AgentStore, session_id: str, ctx: ToolContext) -> None:
-    """把本轮的工具日志 + 待批准动作（含完整参数）+ 越界标记落到最后一条 assistant 消息上。
+def persist_side_effects(store: AgentStore, session_id: str, ctx: ToolContext, message_id: int | None = None) -> None:
+    """把本轮工具日志、待批准动作和上下文绑定到本轮确切的 assistant 消息。
 
     待批准动作必须落库：approve 接口要从这里读出**服务端的参数**再执行，
     不能信任前端回传的参数。
@@ -84,11 +90,20 @@ def persist_side_effects(store: AgentStore, session_id: str, ctx: ToolContext) -
     这两个输入都不落库、事后无法重算；不存的话刷新页面提示条就消失了
     （前端只能在实时那一轮从 `done` 事件拿到它）。
     """
+    from app.services.learner_portrait import remember_turn
+    remember_turn(ctx)
     log = list(ctx.tool_log) + [dict(x) for x in (ctx.turn.get("pending_actions") or [])]
+    draft_ids = [item["draft_id"] for item in ctx.turn.get("drafts", []) if item.get("draft_id")]
+    if draft_ids:
+        log.append({"kind": "draft_refs", "draft_ids": draft_ids})
     if ctx.turn.get("out_of_scope"):
         log.append({"kind": "meta", "out_of_scope": True})
-    if log:
-        store.set_last_tool_log(session_id, log, draft_id=_first_draft_id(ctx))
+    from .conversation_context import metadata
+    meta = metadata(ctx, session_id, message_id)
+    if meta:
+        log.append(meta)
+    if log and message_id is not None:
+        store.set_last_tool_log(session_id, log, draft_id=_first_draft_id(ctx), message_id=message_id)
 
 
 def _run_tool(name: str, args: dict, ctx: ToolContext) -> tuple[list[Event], object]:
@@ -98,7 +113,7 @@ def _run_tool(name: str, args: dict, ctx: ToolContext) -> tuple[list[Event], obj
     result = execute(name, args, ctx)
     _log_tool(ctx, name, args, result)
     events.append(
-        {"type": "tool_end", "name": name, "ok": True,
+        {"type": "tool_end", "name": name, "ok": tool_ok(result),
          "preview": result if not isinstance(result, list) else result[:4]}
     )
     return events, result
@@ -822,10 +837,12 @@ def run_turn(
         # 停止时只落「已经流出的部分」（ctx.turn['final_text'] 可能是完整文本，不能直接用）；
         # 一个字都没流出就不落空消息。
         demo_text = final if stopped else (ctx.turn.get("final_text") or final)
+        message_id = None
+        ctx.turn["conversation_stopped"] = stopped
         if not (stopped and not demo_text.strip()):
-            store.add_message(session_id, "assistant", demo_text)
+            message_id = store.add_message(session_id, "assistant", demo_text)
         # 演示模式也会产生待批准动作（出题流），同样要落 tool_log 并透出确认事件
-        persist_side_effects(store, session_id, ctx)
+        persist_side_effects(store, session_id, ctx, message_id)
         for ev in action_events(ctx):
             yield ev
         yield {
@@ -849,12 +866,15 @@ def run_turn(
         {k: v for k, v in extra.items() if k not in ("attachments", "account_import")},
         store.course_id,
     )
+    prompt_extra["userId"] = ctx.user_id
     messages = [{
         "role": "system",
         "content": build_system_prompt(
             persona, flow, prompt_extra, course_catalog=catalog, skill=skill,
         ),
     }]
+    from .conversation_context import prompt as conversation_prompt
+    messages[0]["content"] += conversation_prompt(store, session_id, role, skill_tools, trial=bool(skill and skill.get("trial")))
     messages.extend(history)
     # 附件正文注入「本轮用户消息」：只改内存里的 LLM 消息，不写库、不影响历史其它轮
     _ground = attachment_ground_text(attachments)
@@ -989,7 +1009,7 @@ def run_turn(
                     break
                 _log_tool(ctx, tc["name"], args, result)
                 preview = result if not isinstance(result, list) else result[:4]
-                yield {"type": "tool_end", "name": tc["name"], "ok": True, "preview": preview}
+                yield {"type": "tool_end", "name": tc["name"], "ok": tool_ok(result), "preview": preview}
                 messages.append(
                     {
                         "role": "tool",
@@ -1026,11 +1046,18 @@ def run_turn(
         final_text = question_fallback(ctx.turn) or "（模型没有返回文本）"
         yield {"type": "text", "delta": final_text}
 
+    from .completion import completion_notice
+    notice = completion_notice(final_text, ctx) if not stopped else ""
+    if notice:
+        final_text += notice
+        yield {"type": "text", "delta": notice}
+
     yield {"type": "citations", "items": _citations_from_turn(ctx.turn)}
     out_of_scope = _explain_out_of_scope(ctx, message) if flow_id == "explain" else False
     ctx.turn["out_of_scope"] = out_of_scope       # 落库前写入，persist_side_effects 从 ctx.turn 取
-    store.add_message(session_id, "assistant", final_text)
-    persist_side_effects(store, session_id, ctx)
+    ctx.turn["conversation_stopped"] = stopped
+    message_id = store.add_message(session_id, "assistant", final_text)
+    persist_side_effects(store, session_id, ctx, message_id)
     # 界面动作：工具建议的界面动作（suggest_action）+ 写操作的待批准卡片（P2c），
     # 都只透出建议/待批准，用户点击才生效。
     for ev in action_events(ctx):

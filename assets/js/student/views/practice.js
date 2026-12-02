@@ -62,7 +62,7 @@
         <button data-t="wrong">错题本</button>
       </div>
       <div id="pBody"></div>`;
-      U.$$('#pTabs button', el).forEach(b => b.addEventListener('click', () => {
+      U.$$('#pTabs button', el).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
         if (this.tab === b.dataset.t) return;
         if (this.tab === 'exam' && window.StudentExams && !StudentExams.allowTabLeave(b.dataset.t)) return;
         this._modeRevision = (this._modeRevision || 0) + 1;
@@ -72,7 +72,7 @@
         if (this.tab === 'quiz') this.renderSelect();
         else if (this.tab === 'wrong') this.renderWrong();
         else if (window.StudentExams) StudentExams.renderList();
-      }));
+      })));
       this.renderSelect();
     },
 
@@ -87,12 +87,12 @@
       // 后到的回调不能再把 #pBody 覆盖回练习页（否则切页会被"弹回去"）。
       const courseId = API.config.activeCourseId;
       const stale = () => revision !== this._selectRevision || this.tab !== 'quiz' || U.$('#pBody') !== box || API.config.activeCourseId !== courseId;
-      API.practice.modes().then(ms => {
+      API.practice.modes().then(RequestScope.guard(Router.current, ms => {
         if (stale()) return;
         // 随机练习的题量口径 = 「学过且做错过」的知识点题量（后端按此统计）。
         // 若为 0（已学的全对了 / 压根没做过题），按钮前置提示，不必等组卷回来才知道。
         this._randomCount = ((ms || []).find(x => x.key === 'random') || {}).count || 0;
-        API.student.dashboard().then(d => {
+        API.student.dashboard().then(RequestScope.guard(Router.current, d => {
           if (stale()) return;
           // 记住薄弱知识点 kpId，供「薄弱点强化」/「靶向强化出题」按知识点组卷
           this._weakKpIds = (d.weakPoints || []).map(w => w.kpId).filter(Boolean);
@@ -132,16 +132,16 @@
             </div>
           </div>`;
 
-        U.$$('#modeGrid .card[data-mode]', box).forEach(c => c.addEventListener('click', () => {
+        U.$$('#modeGrid .card[data-mode]', box).forEach(c => c.addEventListener('click', RequestScope.guard(Router.current, () => {
           const mode = c.dataset.mode;
           if (this.activeMode === mode) { this.collapsePanel(); return; }
           this.enterMode(mode, ms, c);
-        }));
-        U.$$('[data-weak-start]', box).forEach(b => b.addEventListener('click', e => {
+        })));
+        U.$$('[data-weak-start]', box).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, e => {
           e.stopPropagation();
           const kp = b.dataset.weakKp;
           this.expandPanel('weak', ms, box.querySelector('#modeGrid .card[data-mode="weak"]'), kp ? { kpIds: [kp] } : undefined);
-        }));
+        })));
         // 从「预警 → 去补救」进入：直接按该知识点开一组靶向练习
         if (this._pendingTarget) {
           const pt = this._pendingTarget; this._pendingTarget = null;
@@ -161,8 +161,8 @@
           const card = box.querySelector(`#modeGrid .card[data-mode="${mode}"]`);
           if (card) this.enterMode(mode, ms, card);
         }
-        });
-      });
+        }));
+      }));
     },
 
     /* --- 内联展开 / 收起 --- */
@@ -213,18 +213,18 @@
       const stale = () => revision !== this._modeRevision || this.tab !== 'quiz' || U.$('#modePanel') !== panel || API.config.activeCourseId !== courseId;
       if (panel) panel.hidden = false;
       panel.innerHTML = `<div class="card"><div class="card__body t-dim fz-13">检查存档…</div></div>`;
-      API.practice.current({ mode }).then(sv => {
+      API.practice.current({ mode }).then(RequestScope.guard(Router.current, sv => {
         if (stale()) return;
         // 做过一部分才算个人存档。教师布置的补练即使还没开始也要出现，避免被「开始新练习」覆盖。
         const assigned = sv && sv.assigned && sv.answered < sv.total;
         if (sv && sv.sessionId && sv.total > 0 && (assigned || (sv.answered > 0 && sv.answered < sv.total))) this._renderResumePanel(mode, ms, sv);
         else this._startMode(mode, ms);
-      }).catch(() => {
+      })).catch(RequestScope.guard(Router.current, () => {
         if (!stale()) {
           panel.innerHTML = `<div class="callout callout--warn">存档检查失败，请重新打开练习模式。</div>`;
           Toast.warn('存档检查失败', '请重试，避免覆盖未完成的练习');
         }
-      });
+      }));
     },
 
     /* --- 正常开始某模式（顺序练习先选章节，其余直接组卷）--- */
@@ -269,9 +269,9 @@
           </div>
         </div>
       </div>`;
-      U.$('#rsBack', panel).addEventListener('click', () => this.collapsePanel());
-      U.$('#rsNew', panel).addEventListener('click', () => this._startMode(mode, ms));
-      U.$('#rsContinue', panel).addEventListener('click', () => this.resume(sv));
+      U.$('#rsBack', panel).addEventListener('click', RequestScope.guard(Router.current, () => this.collapsePanel()));
+      U.$('#rsNew', panel).addEventListener('click', RequestScope.guard(Router.current, () => this._startMode(mode, ms)));
+      U.$('#rsContinue', panel).addEventListener('click', RequestScope.guard(Router.current, () => this.resume(sv)));
     },
 
     /* --- 顺序练习：选择章节 / 知识点 --- */
@@ -286,8 +286,8 @@
       // 同时取「各知识点已发布题量」：没有题的知识点选了也组不出卷，直接不显示（2026-09-24）。
       Promise.all([
         API.graph.get({ type: 'knowledge' }),
-        API.practice.kpPool().catch(() => null),
-      ]).then(([g, pool]) => {
+        API.practice.kpPool().catch(RequestScope.guard(Router.current, () => null)),
+      ]).then(RequestScope.guard(Router.current, ([g, pool]) => {
         if (stale()) return;
         // 题量接口失败时（pool=null）退回旧行为：全部列出，不做隐藏 ——
         // 宁可多显示几个按钮，也不能因为一次请求失败就让学生以为"这门课没题"。
@@ -335,16 +335,16 @@
           </div>
           <div class="card__body" style="padding-top:4px">${sections}</div>
         </div>`;
-        U.$('#chBack', panel).addEventListener('click', () => this.collapsePanel());
-        U.$$('[data-kp]', panel).forEach(b => b.addEventListener('click', () => {
+        U.$('#chBack', panel).addEventListener('click', RequestScope.guard(Router.current, () => this.collapsePanel()));
+        U.$$('[data-kp]', panel).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
           const kp = b.dataset.kp;
           const kpIds = (kp === '__all__') ? byCh[b.dataset.ch].map(k => k.id) : [kp];
           this.start('order', ms, { kpIds, count: mCount });
-        }));
-      }).catch(() => {
+        })));
+      })).catch(RequestScope.guard(Router.current, () => {
         if (stale()) return;
         panel.innerHTML = `<div class="callout callout--warn">章节加载失败，请重新打开顺序练习。</div>`;
-      });
+      }));
     },
 
     /* --- 继续挑战：载入存档，从第一道未答题继续 --- */
@@ -358,7 +358,7 @@
       this.idx = idx >= 0 ? idx : 0;
       this.state = 'quiz';
       Toast.ok('已继续上次进度', `第 ${this.idx + 1} / ${this.qs.length} 题`);
-      this.renderQuiz();
+      this.enterQuiz();
     },
 
     /* --- 开始练习 --- */
@@ -375,7 +375,7 @@
       const body = { mode, count: (opts && opts.count) || (m ? m.count : 10) };
       if (this._lastKpIds) body.kpIds = this._lastKpIds;
       if (this._lastQIds) body.qIds = this._lastQIds;
-      return API.practice.create(body).then(s => {
+      return API.practice.create(body).then(RequestScope.guard(Router.current, s => {
         if (stale()) return;
         if (!s.questions || !s.questions.length) {
           this.qs = [];
@@ -402,13 +402,13 @@
         this.sessionId = s.sessionId;  // 保存真实 sessionId，后续 submit/finish 要用
         this.state = 'quiz';
         Toast.ok('已组卷 ' + this.qs.length + ' 题', m ? m.name : '');
-        this.renderQuiz();
-      }).catch(error => {
+        this.enterQuiz();
+      })).catch(RequestScope.guard(Router.current, error => {
         if (stale()) return;
         const target = U.$('#modePanel') || U.$('#pBody');
         if (target) target.innerHTML = `<div class="callout callout--warn">练习加载失败，请重新打开模式。</div>`;
         Toast.warn('练习加载失败', error.message || '请重试');
-      });
+      }));
     },
 
     /**
@@ -475,13 +475,46 @@
       return JSON.stringify([...document.querySelectorAll('.q-body .blank-input')].map(input => input.value.trim()));
     },
 
+    /** 刷题和练习报告使用独立页面，不留在练习首页的页签里。 */
+    quizHost() {
+      const el = U.$('#view-quiz');
+      if (!el) return null;
+      let stage = el.querySelector('#quizStage');
+      if (!stage) {
+        el.innerHTML = '<div class="quiz-screen" id="quizStage"></div>';
+        stage = el.querySelector('#quizStage');
+      }
+      return stage;
+    },
+
+    enterQuiz() {
+      this.state = 'quiz';
+      if (typeof Router !== 'undefined' && Router.current !== 'quiz') Router.go('quiz');
+      else this.renderQuiz();
+    },
+
+    leaveQuiz(dest) {
+      clearInterval(this._timer);
+      this.state = 'select';
+      const tab = dest || this._startTab || 'quiz';
+      if (typeof Router !== 'undefined' && Router.current === 'quiz') Router.go('practice');
+      if (tab === 'wrong') {
+        this.tab = 'wrong';
+        if (!U.$('#pBody')) this.render();
+        this.renderWrong(this.lastWrongFilter || 'false');
+        U.$$('#pTabs button').forEach(b => b.classList.toggle('is-active', b.dataset.t === 'wrong'));
+        return;
+      }
+      if (!U.$('#pBody')) this.render();
+      else this.renderSelect();
+    },
+
     renderQuiz() {
       const q = this.qs[this.idx];
+      const target = this.quizHost();
+      if (!q || !target) { this.leaveQuiz(); return; }
       this.picked = null; this.startAt = Date.now(); this._submitting = false;
       const modeName = { weak: '薄弱点强化', order: '顺序练习', random: '随机练习', wrong: '错题重练' }[this.mode];
-      // 渲染目标：错题本 tab 没有 #modePanel，直接覆盖 #pBody；智能练习 tab 优先用 #modePanel 实现「内联展开」。
-      const panel = U.$('#modePanel');
-      const target = (this.tab === 'wrong') ? U.$('#pBody') : ((panel && !panel.hidden) ? panel : U.$('#pBody'));
       target.innerHTML = `
       <div class="card">
         <div class="quiz-head">
@@ -513,14 +546,14 @@
 
       // 计时
       clearInterval(this._timer);
-      this._timer = setInterval(() => {
+      this._timer = setInterval(RequestScope.guard(Router.current, () => {
         const s = Math.floor((Date.now() - this.startAt) / 1000);
         const t = U.$('#qTimer');
         if (t) t.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
         else clearInterval(this._timer);
-      }, 1000);
+      }), 1000);
 
-      U.$('#qBack').addEventListener('click', () => { clearInterval(this._timer); this.collapsePanel(); });
+      U.$('#qBack').addEventListener('click', RequestScope.guard(Router.current, () => this.leaveQuiz()));
       this.mountQFigure(target, q.figure);
       if (q.type === 'blank') {
         const refresh = () => {
@@ -529,14 +562,14 @@
           if (btn) btn.disabled = missing;
         };
         target.querySelectorAll('.blank-input').forEach(input => {
-          input.addEventListener('input', refresh);
-          input.addEventListener('keydown', e => {
+          input.addEventListener('input', RequestScope.guard(Router.current, refresh));
+          input.addEventListener('keydown', RequestScope.guard(Router.current, e => {
             if (e.key === 'Enter') { e.preventDefault(); const btn = U.$('#qSubmit'); if (btn && !btn.disabled) btn.click(); }
-          });
+          }));
         });
         refresh();
       } else {
-        U.$$('#opts .opt').forEach(o => o.addEventListener('click', () => {
+        U.$$('#opts .opt').forEach(o => o.addEventListener('click', RequestScope.guard(Router.current, () => {
           if (isMultiQuestion(q)) {
             o.classList.toggle('is-picked');
             this.picked = [...target.querySelectorAll('#opts .opt.is-picked')].map(item => item.dataset.k).sort().join('');
@@ -546,9 +579,9 @@
             this.picked = o.dataset.k;
           }
           U.$('#qSubmit').disabled = !this.picked;
-        }));
+        })));
       }
-      U.$('#qSubmit').addEventListener('click', () => this.submit(q));
+      U.$('#qSubmit').addEventListener('click', RequestScope.guard(Router.current, () => this.submit(q)));
       if (this.idx === 0 && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     },
 
@@ -562,7 +595,7 @@
       const dur = Math.floor((Date.now() - this.startAt) / 1000);
       const sid = this.sessionId || 'cur';
       const answer = q.type === 'blank' ? this._blankAnswer() : this.picked;
-      API.practice.submitAnswer({ sessionId: sid, qId: q.qId, answer, durationSeconds: dur }).then(r => {
+      API.practice.submitAnswer({ sessionId: sid, qId: q.qId, answer, durationSeconds: dur }).then(RequestScope.guard(Router.current, r => {
         this.answers[q.qId] = r;
         if (q.type === 'blank') {
           const byIndex = {};
@@ -643,36 +676,38 @@
         foot.textContent = this.idx < this.qs.length - 1 ? '下一题' : '查看练习报告';
         foot.disabled = false;
         foot.replaceWith(foot.cloneNode(true));
-        U.$('#qSubmit').addEventListener('click', () => {
+        U.$('#qSubmit').addEventListener('click', RequestScope.guard(Router.current, () => {
           if (this.idx < this.qs.length - 1) { this.idx++; this.renderQuiz(); }
           else API.practice.finish({ sessionId: sid })
-            .then(rep => this.renderReport(rep))
-            .catch(err => Toast.error('报告加载失败', err && err.message || '请重试'));
-        });
+            .then(RequestScope.guard(Router.current, rep => this.renderReport(rep)))
+            .catch(RequestScope.guard(Router.current, err => Toast.error('报告加载失败', err && err.message || '请重试')));
+        }));
         this._submitting = false;
-      }).catch(err => {
+      })).catch(RequestScope.guard(Router.current, err => {
         // 提交失败时也清除 flag 并恢复按钮
         this._submitting = false;
         if (btn) { btn.disabled = false; btn.textContent = '提交答案'; }
         // 后端异常会把原始错误带回来（如 SQL 报错），对学习者只给一行可读提示
         const msg = String((err && err.message) || '').replace(/\s+/g, ' ').trim();
         Toast.err('提交失败', msg ? (msg.length > 60 ? msg.slice(0, 60) + '…' : msg) : '请重试');
-      });
+      }));
     },
 
     /* --- 练习报告 --- */
     renderReport(r) {
-      this.state = 'report';
       if (!r) { Toast.error('报告加载失败', '后端返回空数据'); return; }
-      const panel = U.$('#modePanel');
-      const target = (panel && !panel.hidden) ? panel : U.$('#pBody');
+      this.state = 'report';
+      this._lastReport = r;
+      if (typeof Router !== 'undefined' && Router.current !== 'quiz') Router.go('quiz');
+      const target = this.quizHost();
+      if (!target) return;
       const kpChanges = r.kpChanges || [];
       const wrongByKp = r.wrongByKp || [];
       target.innerHTML = `
       <div class="grid g-4" style="margin-bottom:16px">
         <div class="stat" style="--_c:var(--ok)"><div class="stat__label">正确率</div>
           <div class="stat__value">${r.accuracy ?? 0}<small>%</small></div>
-          <div class="stat__hint">班级平均 ${r.classAccuracy ?? 0}% ${U.delta((r.accuracy ?? 0) - (r.classAccuracy ?? 0))}</div></div>
+          <div class="stat__hint" title="${U.esc(r.classAccuracyBasis || '')}">本组题班级平均 ${r.classAccuracy == null ? '暂无作答' : r.classAccuracy + '%'} ${r.classAccuracy == null ? '' : U.delta((r.accuracy ?? 0) - r.classAccuracy)}</div></div>
         <div class="stat" style="--_c:var(--brand-500)"><div class="stat__label">答对 / 总题数</div>
           <div class="stat__value">${r.correct ?? 0}<small>/${r.total ?? 0}</small></div>
           <div class="stat__hint">错题 ${r.wrong ?? 0} 道已归入错题本</div></div>
@@ -740,13 +775,10 @@
           { horizontal: true, showLabel: true, minInterval: 1, labelFmt: '{c} 题' });
       }
 
-      U.$('#againBtn').addEventListener('click', () => API.practice.modes().then(ms => this.start(this.mode || 'weak', ms, { kpIds: this._lastKpIds, qIds: this._lastQIds })));
-      U.$('#toWrong').addEventListener('click', () => {
-        U.$$('#pTabs button').forEach(x => x.classList.toggle('is-active', x.dataset.t === 'wrong'));
-        this.renderWrong();
-      });
-      U.$('#toMastery').addEventListener('click', () => Router.go('mastery'));
-      U.$('#backSelect').addEventListener('click', () => this.renderSelect());
+      U.$('#againBtn').addEventListener('click', RequestScope.guard(Router.current, () => API.practice.modes().then(RequestScope.guard(Router.current, ms => this.start(this.mode || 'weak', ms, { kpIds: this._lastKpIds, qIds: this._lastQIds })))));
+      U.$('#toWrong').addEventListener('click', RequestScope.guard(Router.current, () => this.leaveQuiz('wrong')));
+      U.$('#toMastery').addEventListener('click', RequestScope.guard(Router.current, () => Router.go('mastery')));
+      U.$('#backSelect').addEventListener('click', RequestScope.guard(Router.current, () => this.leaveQuiz('select')));
     },
 
     /* --- 错题本（含「按章节 → 知识点」归纳筛选） --- */
@@ -762,7 +794,7 @@
         mastered: f,
         chapter: chapter || undefined,
         kpId: kpId || undefined,
-      }).then(r => {
+      }).then(RequestScope.guard(Router.current, r => {
         // 竞态防护：请求期间用户已切走（如切回「智能练习」）就不再覆盖页面
         if (this.tab !== 'wrong' || U.$('#pBody') !== box || API.config.activeCourseId !== courseId) return;
         const groups = r.groups || [];
@@ -848,61 +880,61 @@
         </div>`;
 
         // ---- 归纳面板交互：章节 / 知识点 chip 切换筛选 ----
-        U.$$('#wGroups .chip--chapter[data-ch]').forEach(c => c.addEventListener('click', () => {
+        U.$$('#wGroups .chip--chapter[data-ch]').forEach(c => c.addEventListener('click', RequestScope.guard(Router.current, () => {
           const ch = c.dataset.ch;
           this._wChapter = (this._wChapter === ch) ? '' : ch;
           this._wKpId = '';                       // 换章时清掉知识点筛选，避免出现空列表
           this.renderWrong(f);
-        }));
-        U.$$('#wGroups .chip--kp[data-kp]').forEach(c => c.addEventListener('click', () => {
+        })));
+        U.$$('#wGroups .chip--kp[data-kp]').forEach(c => c.addEventListener('click', RequestScope.guard(Router.current, () => {
           const kp = c.dataset.kp;
           this._wKpId = (this._wKpId === kp) ? '' : kp;
           this._wChapter = '';                    // 选知识点时不再限定章节
           this.renderWrong(f);
-        }));
+        })));
         const clearBtn = U.$('#wClearKp');
-        if (clearBtn) clearBtn.addEventListener('click', () => {
+        if (clearBtn) clearBtn.addEventListener('click', RequestScope.guard(Router.current, () => {
           this._wChapter = ''; this._wKpId = '';
           this.renderWrong(f);
-        });
+        }));
         const sumBtn = U.$('#wSumToggle');
-        if (sumBtn) sumBtn.addEventListener('click', () => {
+        if (sumBtn) sumBtn.addEventListener('click', RequestScope.guard(Router.current, () => {
           this._wSumOpen = !open;
           this.renderWrong(f);
-        });
+        }));
 
-        U.$$('#wFilter button').forEach(b => b.addEventListener('click', () => this.renderWrong(b.dataset.f)));
-        U.$('#wPractice').addEventListener('click', () => {
+        U.$$('#wFilter button').forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => this.renderWrong(b.dataset.f))));
+        U.$('#wPractice').addEventListener('click', RequestScope.guard(Router.current, () => {
           // 一键重练：只重练当前筛选下列表里显示的那些题
           const qIds = r.list.map(w => w.qId);
           if (!qIds.length) { Toast.err('当前分类下没有可重练的题目'); return; }
-          API.practice.modes().then(ms => this.start('wrong', ms, { qIds, count: qIds.length }));
-        });
-        U.$$('[data-redo]').forEach(b => b.addEventListener('click', e => {
+          API.practice.modes().then(RequestScope.guard(Router.current, ms => this.start('wrong', ms, { qIds, count: qIds.length })));
+        }));
+        U.$$('[data-redo]').forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, e => {
           e.stopPropagation();
-          API.practice.modes().then(ms => {
+          API.practice.modes().then(RequestScope.guard(Router.current, ms => {
             // 重做本题：只组卷这一个错题
             this.start('wrong', ms, { qIds: [b.dataset.redo] });
-          });
-        }));
-        U.$$('[data-mastered]').forEach(b => b.addEventListener('click', () => {
-          API.practice.removeWrong({ qId: b.dataset.mastered }).then(() => {
+          }));
+        })));
+        U.$$('[data-mastered]').forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
+          API.practice.removeWrong({ qId: b.dataset.mastered }).then(RequestScope.guard(Router.current, () => {
             Toast.ok('已标记为掌握', '该题移出待攻克列表');
             this.renderWrong(f);
-          });
-        }));
+          }));
+        })));
         // 错题详情：点错题项打开弹窗；点内部按钮不触发
-        U.$$('[data-wrong-detail]', U.$('#pBody')).forEach(el => el.addEventListener('click', e => {
+        U.$$('[data-wrong-detail]', U.$('#pBody')).forEach(el => el.addEventListener('click', RequestScope.guard(Router.current, e => {
           if (e.target.closest('[data-redo], [data-mastered]')) return;
           this.openWrongDetail(el.dataset.wrongDetail, f);
-        }));
-      });
+        })));
+      }));
     },
 
     /* --- 错题详情弹窗 --- */
     openWrongDetail(qId, filter) {
       const f = filter || 'false';
-      API.practice.wrongDetail({ qId }).then(d => {
+      API.practice.wrongDetail({ qId }).then(RequestScope.guard(Router.current, d => {
         const blankDetail = d.type === 'blank';
         const multiDetail = d.type === 'multi' || d.type === 'multiple';
         const optHtml = blankDetail ? '' : (d.options || []).map(o => {
@@ -931,7 +963,7 @@
 
               <div class="grid g-3" style="margin-bottom:14px">
                 <div class="stat" style="--_c:var(--danger)"><div class="stat__label">错题次数</div><div class="stat__value">${d.history.length}<small>次</small></div></div>
-                <div class="stat" style="--_c:var(--info)"><div class="stat__label">班级正确率</div><div class="stat__value">${d.classCorrectRate}<small>%</small></div></div>
+                <div class="stat" style="--_c:var(--info)"><div class="stat__label">班级当前正确率</div><div class="stat__value">${d.classCorrectRate == null ? '暂无作答' : d.classCorrectRate + '<small>%</small>'}</div></div>
                 <div class="stat" style="--_c:var(--brand-500)"><div class="stat__label">平均用时</div><div class="stat__value">${d.avgSeconds}<small>s</small></div></div>
               </div>
 
@@ -977,35 +1009,51 @@
             `,
             onMount(ov, close) {
               Practice.mountQFigure(ov, d.figure);
-              U.$('#wdRedo', ov).addEventListener('click', () => {
+              U.$('#wdRedo', ov).addEventListener('click', RequestScope.guard(Router.current, () => {
                 close();
-                API.practice.modes().then(ms => Practice.start('wrong', ms, { qIds: [qId] }));
-              });
-              U.$('#wdMastered', ov).addEventListener('click', () => {
-                API.practice.removeWrong({ qId }).then(() => {
+                API.practice.modes().then(RequestScope.guard(Router.current, ms => Practice.start('wrong', ms, { qIds: [qId] })));
+              }));
+              U.$('#wdMastered', ov).addEventListener('click', RequestScope.guard(Router.current, () => {
+                API.practice.removeWrong({ qId }).then(RequestScope.guard(Router.current, () => {
                   Toast.ok('已标记为掌握', '该题移出待攻克列表');
                   close();
                   Practice.renderWrong(f);
-                });
-              });
-              U.$$('[data-similar]', ov).forEach(b => b.addEventListener('click', () => {
+                }));
+              }));
+              U.$$('[data-similar]', ov).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
                 Toast.ok('已加入练习计划', '可在错题重练中找到');
                 close();
-              }));
-              U.$$('.res-badge-link', ov).forEach(a => a.addEventListener('click', e => {
+              })));
+              U.$$('.res-badge-link', ov).forEach(a => a.addEventListener('click', RequestScope.guard(Router.current, e => {
                 e.preventDefault();
                 const res = {
                   resId: a.dataset.resId, type: a.dataset.type, title: a.dataset.title,
                   kp: '', duration: '', pages: 0, url: a.dataset.url
                 };
-                if (res.resId) API.student.resourceView({ resId: res.resId }).catch(() => {});
+                if (res.resId) API.student.resourceView({ resId: res.resId }).catch(RequestScope.guard(Router.current, () => {}));
                 if (window.ResourceView) ResourceView.openResource(res);
-              }));
+              })));
             }
           });
-        }).catch(err => Toast.error('详情加载失败', err && err.message || ''));
+        })).catch(RequestScope.guard(Router.current, err => Toast.error('详情加载失败', err && err.message || '')));
     }
   };
+
+Router.register('quiz', {
+  title: '刷题',
+  mount: () => {
+    U.$$('.nav-item').forEach(n => n.classList.toggle('is-active', n.dataset.view === 'practice'));
+    if (!Practice.qs.length) { Router.go('practice'); return; }
+    if (Practice.state === 'report' && Practice._lastReport) Practice.renderReport(Practice._lastReport);
+    else Practice.renderQuiz();
+  },
+  update: () => {
+    U.$$('.nav-item').forEach(n => n.classList.toggle('is-active', n.dataset.view === 'practice'));
+    if (!Practice.qs.length) { Router.go('practice'); return; }
+    if (Practice.state === 'report' && Practice._lastReport) Practice.renderReport(Practice._lastReport);
+    else Practice.renderQuiz();
+  },
+});
 
 Router.register('practice', {
   title: '智能练习',

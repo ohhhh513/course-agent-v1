@@ -12,6 +12,7 @@
    ========================================================================== */
 window.AgentChatView = (function () {
   'use strict';
+  const chatRequestScope = window.RequestScope || { guard: (_view, fn) => fn, capture: () => () => true, wait: value => value };
 
   /* ---------- 打字机动画 + 粒子飞溅（欢迎区） ---------- */
 
@@ -100,16 +101,15 @@ window.AgentChatView = (function () {
    * 支持：**加粗** / *斜体* / `行内代码` / ```代码块``` / #~###### 标题 /
    *       - 无序列表 / 1. 有序列表 / > 引用 / **| 表格 |** / 空行分段。
    * 表格会渲染成真 `<table>`（不再是原始竖线文本），见下方 tableHtml()。
-   * 旧版 mock 存量消息是 HTML，本渲染器对其原样放行，二者兼容。
+   * 所有角色与历史正文都先转义 HTML；只生成本渲染器控制的 Markdown 标签。
    */
-  function mdToHtml(src, { escapeHtml = false } = {}) {
+  function mdToHtml(src) {
     if (src == null) return '';
     let text = String(src)
       .replace(/[；，]?\s*开始作答和提交由你自己完成。?/g, '')
       .replace(/[；，]?\s*作答和提交由你自己完成。?/g, '');
-    // 试用等外部纯文本来源先转义 HTML，只恢复行首的 Markdown 引用标记。
-    // 默认保持旧存量 HTML 消息的兼容行为。
-    if (escapeHtml) text = U.esc(text).replace(/^(\s*)&gt;/gm, '$1>');
+    // 原始 HTML 永不执行；代码围栏也在转义后提取。仅恢复行首 Markdown 引用标记。
+    text = U.esc(text).replace(/^(\s*)&gt;/gm, '$1>');
     // 1) 先摘出 fenced 代码块，避免块内语法被二次转换
     const fences = [];
     text = text.replace(/```[a-zA-Z0-9_-]*\r?\n?([\s\S]*?)```/g, (_, code) => {
@@ -125,14 +125,14 @@ window.AgentChatView = (function () {
       value = value.replace(/\\(.)/g, (match, punctuation) =>
         punctuation.charCodeAt(0) < 128 && /[^a-zA-Z0-9\s]/.test(punctuation) ? keep(punctuation) : match);
       value = value.replace(/(?<!!)\[([^\]\n]+)\]\((https?:\/\/[^\s<>]+)\)/gi, (match, label, href) => {
-        const raw = escapeHtml ? href.replace(/&(amp|quot|#39|lt|gt);/g,
-          entity => ({ '&amp;': '&', '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>' }[entity])) : href;
+        const raw = href.replace(/&(amp|quot|#39|lt|gt);/g,
+          entity => ({ '&amp;': '&', '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>' }[entity]));
         try {
           const url = new URL(raw);
           if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password
               || raw.length > 2048 || /[\s<>"'\\\x00-\x1f]/.test(raw)) return match;
           return keep('<a class="md-link" href="' + U.esc(url.href) + '" target="_blank" rel="noopener noreferrer">'
-            + (escapeHtml ? label : U.esc(label)) + '</a>');
+            + label + '</a>');
         } catch (_) { return match; }
       });
       return value.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -264,42 +264,42 @@ window.AgentChatView = (function () {
       fittedWidth = Math.max(1, Math.min(stage.clientWidth - 32, (stage.clientHeight - 32) * source.naturalWidth / source.naturalHeight));
       setZoom(zoom);
     };
-    dialog.querySelector('[data-image-close]').addEventListener('click', () => dialog.close(), options);
-    slider.addEventListener('input', () => setZoom(Number(slider.value)), options);
-    dialog.querySelector('[data-image-minus]').addEventListener('click', () => setZoom(zoom - 10), options);
-    dialog.querySelector('[data-image-plus]').addEventListener('click', () => setZoom(zoom + 10), options);
-    dialog.querySelector('[data-image-fit]').addEventListener('click', () => { zoom = 100; fit(); stage.scrollTo(0, 0); }, options);
-    stage.addEventListener('dblclick', () => { zoom = 100; fit(); stage.scrollTo(0, 0); }, options);
-    stage.addEventListener('wheel', event => {
+    dialog.querySelector('[data-image-close]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => dialog.close()), options);
+    slider.addEventListener('input', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => setZoom(Number(slider.value))), options);
+    dialog.querySelector('[data-image-minus]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => setZoom(zoom - 10)), options);
+    dialog.querySelector('[data-image-plus]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => setZoom(zoom + 10)), options);
+    dialog.querySelector('[data-image-fit]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => { zoom = 100; fit(); stage.scrollTo(0, 0); }), options);
+    stage.addEventListener('dblclick', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => { zoom = 100; fit(); stage.scrollTo(0, 0); }), options);
+    stage.addEventListener('wheel', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
       event.preventDefault();
       const box = stage.getBoundingClientRect();
       setZoom(zoom + (event.deltaY < 0 ? 10 : -10), { x: event.clientX - box.left, y: event.clientY - box.top });
-    }, { ...options, passive: false });
+    }), { ...options, passive: false });
     let drag;
-    stage.addEventListener('pointerdown', event => {
+    stage.addEventListener('pointerdown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
       if (event.button !== 0 || event.pointerType === 'touch') return;
       drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
       stage.setPointerCapture(event.pointerId); stage.classList.add('is-dragging'); event.preventDefault();
-    }, options);
-    stage.addEventListener('pointermove', event => {
+    }), options);
+    stage.addEventListener('pointermove', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
       if (drag?.id !== event.pointerId) return;
       stage.scrollLeft = drag.left + drag.x - event.clientX;
       stage.scrollTop = drag.top + drag.y - event.clientY;
-    }, options);
+    }), options);
     const stopDrag = () => { drag = null; stage.classList.remove('is-dragging'); };
     stage.addEventListener('pointerup', stopDrag, options);
     stage.addEventListener('pointercancel', stopDrag, options);
     stage.addEventListener('lostpointercapture', stopDrag, options);
-    dialog.addEventListener('click', event => {
+    dialog.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
       const box = dialog.getBoundingClientRect();
       if (event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)) dialog.close();
-    }, options);
+    }), options);
     const observer = new ResizeObserver(fit);
     observer.observe(stage);
-    dialog.addEventListener('close', () => {
+    dialog.addEventListener('close', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
       observer.disconnect(); events.abort(); dialog.remove(); document.body.style.overflow = overflow;
       if (source.isConnected) source.focus({ preventScroll: true });
-    }, { once: true });
+    }), { once: true });
     fit();
     dialog.querySelector('[data-image-close]').focus();
   }
@@ -315,15 +315,15 @@ window.AgentChatView = (function () {
       figure.querySelector('[data-image-minus]').disabled = zoom <= 50;
       figure.querySelector('[data-image-plus]').disabled = zoom >= 300;
     };
-    slider.addEventListener('input', () => setScale(Number(slider.value)));
-    figure.querySelector('[data-image-minus]').addEventListener('click', () => setScale(Number(slider.value) - 10));
-    figure.querySelector('[data-image-plus]').addEventListener('click', () => setScale(Number(slider.value) + 10));
-    figure.querySelector('[data-image-fit]').addEventListener('click', () => { setScale(100); viewport.scrollTo(0, 0); });
-    figure.querySelector('[data-image-open]').addEventListener('click', () => openQuestionImage(image));
-    image.addEventListener('dblclick', () => openQuestionImage(image));
-    image.addEventListener('keydown', event => {
+    slider.addEventListener('input', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => setScale(Number(slider.value))));
+    figure.querySelector('[data-image-minus]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => setScale(Number(slider.value) - 10)));
+    figure.querySelector('[data-image-plus]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => setScale(Number(slider.value) + 10)));
+    figure.querySelector('[data-image-fit]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => { setScale(100); viewport.scrollTo(0, 0); }));
+    figure.querySelector('[data-image-open]').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => openQuestionImage(image)));
+    image.addEventListener('dblclick', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => openQuestionImage(image)));
+    image.addEventListener('keydown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openQuestionImage(image); }
-    });
+    }));
     setScale(100);
   }
 
@@ -395,10 +395,10 @@ window.AgentChatView = (function () {
     if (!text) { Toast.warn('这条消息没有可复制的文字'); return; }
     const done = () => Toast.ok('已复制', '消息内容已复制到剪贴板');
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(() => {
+      navigator.clipboard.writeText(text).then(done).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
         if (_fallbackCopy(text)) done();
         else Toast.err('复制失败', '浏览器拒绝了剪贴板访问，可以手动选择文字复制');
-      });
+      }));
     } else if (_fallbackCopy(text)) {
       done();
     } else {
@@ -413,10 +413,10 @@ window.AgentChatView = (function () {
     if (!text) { Toast.warn('这条回答没有可复制的文本'); return; }
     const done = () => Toast.ok('已复制', '回答正文已复制到剪贴板');
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(() => {
+      navigator.clipboard.writeText(text).then(done).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
         if (_fallbackCopy(text)) done();
         else Toast.err('复制失败', '浏览器拒绝了剪贴板访问，可手动选中文本复制');
-      });
+      }));
     } else if (_fallbackCopy(text)) {
       done();
     } else {
@@ -478,7 +478,7 @@ window.AgentChatView = (function () {
     if (acts) acts.innerHTML = `<span class="fz-12 t-dim">${kind === 'approve' ? '执行中…' : '处理中…'}</span>`;
     const A = apiGroup || API.ai;
     const call = kind === 'approve' ? A.approveAction : A.rejectAction;
-    call({ actionId }).then(r => {
+    call({ actionId }).then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, r => {
       _setCardState(card, kind === 'approve' ? 'executed' : 'rejected', r);
       if (kind === 'approve') {
         const rs = (r && r.result) || {};
@@ -492,10 +492,10 @@ window.AgentChatView = (function () {
       } else {
         Toast.info('已拒绝', '没有产生任何写入');
       }
-    }).catch(err => {
+    })).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, err => {
       restore();
       Toast.err(kind === 'approve' ? '确认失败' : '拒绝失败', (err && err.message) || '请稍后重试');
-    });
+    }));
   }
 
   /** 在 root 内绑定所有确认/拒绝按钮（幂等：dataset.bound 防重复绑定） */
@@ -504,7 +504,7 @@ window.AgentChatView = (function () {
     scope.querySelectorAll('[data-confirm]').forEach(b => {
       if (b.dataset.bound) return;
       b.dataset.bound = '1';
-      b.addEventListener('click', () => resolveConfirm(b, onChange, apiGroup));
+      b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => resolveConfirm(b, onChange, apiGroup)));
     });
   }
 
@@ -538,7 +538,7 @@ window.AgentChatView = (function () {
       // 加号菜单中的技能。选中后随提问提交 skillId，由后端按角色加载。
       skills: [],
       customSkills: '', // student 加载课程技能；teacher/admin 提供管理入口。
-      safeMarkdown: false, // 教师联网回答仅解析 Markdown，原始 HTML 显示为文字。
+      safeMarkdown: true, // 历史配置兼容字段；正文安全渲染不能由角色配置关闭。
     }, config || {});
     const A = cfg.api || API.ai;   // 本实例使用的接口组（sessions / messages / chatStream / deleteSession）
 
@@ -560,6 +560,8 @@ window.AgentChatView = (function () {
       _settled: false,      // 本轮是否已收尾（finish/fail），防止 abort 与 done 双重渲染
 
       render() {
+        this._ctrl?.abort();
+        this.busy = false;
         this._closePlusMenu();
         this._plusMenuEvents?.abort();
         this._plusMenuEl = null;
@@ -633,11 +635,11 @@ window.AgentChatView = (function () {
         this.loadSession(this._restoreOpenSessionId());
 
         const sessBox = U.$('#sessBox');
-        A.sessions().then(r => {
+        A.sessions().then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, r => {
           if (U.$('#sessBox') === sessBox) this.renderSessions(r);
-        }).catch(() => {
+        })).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           if (U.$('#sessBox') === sessBox) sessBox.innerHTML = '<p class="chat__history-empty">历史对话加载失败，请重新进入页面。</p>';
-        });
+        }));
 
         // 发送 / 停止（主流智能体形态：同一个按钮，生成中变成「停止」）
         const input = U.$('#chatInput');
@@ -646,44 +648,69 @@ window.AgentChatView = (function () {
           const v = input.value.trim();
           if (!v) return;
           const question = v;
+          input.classList.remove('is-ghost');
           input.value = '';
           input.style.height = 'auto';
           this.ask(question);
         };
-        U.$('#chatSend').addEventListener('click', () => {
+        U.$('#chatSend').addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           if (this._isWorking()) { this.stop(); return; }
           submit();
-        });
-        input.addEventListener('keydown', e => {
-          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
-        });
+        }));
+        input.addEventListener('keydown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
+          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); return; }
+          if (!input.classList.contains('is-ghost')) return;
+          if (e.key === 'Backspace' || e.key === 'Delete') {
+            e.preventDefault();
+            this._clearGhost();
+            return;
+          }
+          if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            input.classList.remove('is-ghost');
+            input.value = e.key;
+            input.dispatchEvent(new Event('input'));
+          }
+        }));
+        input.addEventListener('compositionstart', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
+          if (!input.classList.contains('is-ghost')) return;
+          input.classList.remove('is-ghost');
+          input.value = '';
+        }));
+        input.addEventListener('paste', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
+          if (!input.classList.contains('is-ghost')) return;
+          e.preventDefault();
+          input.classList.remove('is-ghost');
+          input.value = (e.clipboardData && e.clipboardData.getData('text')) || '';
+          input.dispatchEvent(new Event('input'));
+        }));
         if (!this._previewStateListener) {
           this._previewStateListener = () => this._setSendMode(this._isWorking());
           window.addEventListener('agent-preview-state', this._previewStateListener);
         }
         this._setSendMode(this._isWorking()); // 同时恢复智能体及出题任务的停止状态
-        input.addEventListener('input', () => {
+        input.addEventListener('input', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           input.style.height = 'auto';
           const cap = U.$('.chat')?.classList.contains('chat--empty') ? 148 : 88;
           input.style.height = Math.min(input.scrollHeight, cap) + 'px';
           this._syncSendReady();
-        });
+        }));
 
         // 附件上传（仅开启 allowUpload 的端）：选文件 → chips → 随本轮问题提交
         if (cfg.allowUpload) this._bindUpload();
         this._bindPlusMenu(el);
-        U.$('#skillChip')?.addEventListener('click', e => {
+        U.$('#skillChip')?.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
           if (e.target.closest('[data-skill-clear]')) this._clearSkill();
-        });
+        }));
         this._paintSkill();
         this._loadCourseSkills(el);
 
         // 新建会话
-        U.$('#newSessBtn')?.addEventListener('click', () => {
+        U.$('#newSessBtn')?.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           this.loadSession('new');
           U.$$('#sessBox [data-sid]').forEach(x => x.classList.remove('is-active'));
           Toast.info('已创建新会话');
-        });
+        }));
 
         // 历史与生成预览共用右侧停靠栏，打开时平滑展开，不在聊天区外形成浮层
         const historyEl = U.$('#chatHistory');
@@ -711,7 +738,7 @@ window.AgentChatView = (function () {
           resizeHandle?.setAttribute('aria-valuetext', fullScreen ? '全屏' : `${this._sideWidth} 像素`);
         };
         applySideWidth(this._sideWidth);
-        chatShell.addEventListener('agent:sidepane-close', () => applySideWidth(360));
+        chatShell.addEventListener('agent:sidepane-close', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => applySideWidth(360)));
         if (resizeHandle) {
           let resizing = false;
           let resizeFrame = 0;
@@ -740,7 +767,7 @@ window.AgentChatView = (function () {
               resizeHandle.releasePointerCapture(event.pointerId);
             }
           };
-          resizeHandle.addEventListener('pointerdown', event => {
+          resizeHandle.addEventListener('pointerdown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
             if (event.button !== undefined && event.button !== 0) return;
             event.preventDefault();
             resizing = true;
@@ -751,11 +778,11 @@ window.AgentChatView = (function () {
             normalRightEdge = Math.round(normalBoundsElement.getBoundingClientRect().right);
             chatShell.classList.add('is-resizing');
             resizeHandle.setPointerCapture?.(event.pointerId);
-          });
+          }));
           resizeHandle.addEventListener('pointermove', moveResize);
           resizeHandle.addEventListener('pointerup', endResize);
           resizeHandle.addEventListener('pointercancel', endResize);
-          resizeHandle.addEventListener('keydown', event => {
+          resizeHandle.addEventListener('keydown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
             const bounds = resizeBounds();
@@ -764,7 +791,7 @@ window.AgentChatView = (function () {
               : event.key === 'End' ? bounds.max
                 : this._sideWidth + (event.key === 'ArrowLeft' ? step : -step);
             applySideWidth(next);
-          });
+          }));
         }
         let historyOpen = false;
         const finishHistoryClose = () => {
@@ -779,9 +806,9 @@ window.AgentChatView = (function () {
             _setHistoryOpen(false);
           }
         };
-        historyEl?.addEventListener('transitionend', event => {
+        historyEl?.addEventListener('transitionend', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
           if (event.target === historyEl && event.propertyName === 'transform') finishHistoryClose();
-        });
+        }));
         const _setHistoryOpen = (open) => {
           const next = !!open;
           if (!historyEl || !toggleBtn || next === historyOpen) return;
@@ -820,13 +847,13 @@ window.AgentChatView = (function () {
           toggleBtn.title = next ? '隐藏历史对话' : '显示历史对话';
           toggleBtn.setAttribute('aria-label', toggleBtn.title);
         };
-        toggleBtn?.addEventListener('click', () => _setHistoryOpen(!historyOpen));
-        closeBtn?.addEventListener('click', () => _setHistoryOpen(false));
-        historyEl?.addEventListener('click', event => {
+        toggleBtn?.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => _setHistoryOpen(!historyOpen)));
+        closeBtn?.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => _setHistoryOpen(false)));
+        historyEl?.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
           if (event.target.closest('#sessBox [data-sid]') && !event.target.closest('[data-del]')) {
             _setHistoryOpen(false);
           }
-        });
+        }));
 
         // 其他视图带入的草稿：填入输入框，由用户自行决定是否发送
         this._applyPendingDraft();
@@ -839,7 +866,7 @@ window.AgentChatView = (function () {
         const emblemEl = U.$('#chatEmblem');
         if (emblemEl) {
           emblemEl.style.cursor = 'pointer';
-          emblemEl.addEventListener('mouseenter', () => burstParticles(emblemEl));
+          emblemEl.addEventListener('mouseenter', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => burstParticles(emblemEl)));
         }
       },
 
@@ -883,6 +910,8 @@ window.AgentChatView = (function () {
       /* ---------- 附件（仅 allowUpload 的端启用；上限与后端 MAX_ATTACH_* 一致） ---------- */
 
       async editUserMessage(btn) {
+        const _requestCurrent = chatRequestScope.capture(typeof Router !== 'undefined' ? Router.current : null);
+
         const messageEl = btn.closest('.msg');
         const body = messageEl && messageEl.querySelector('.msg__user-text');
         const input = U.$('#chatInput');
@@ -902,7 +931,9 @@ window.AgentChatView = (function () {
         const attachments = Array.isArray(messageEl._chatAttachments) ? messageEl._chatAttachments : [];
         this._restoringAttachments = attachments.length > 0;
         try {
-          const results = await Promise.all(attachments.map(async attachment => {
+          const results = await chatRequestScope.wait(Promise.all(attachments.map(async attachment => {
+            const _requestCurrent = chatRequestScope.capture(typeof Router !== 'undefined' ? Router.current : null);
+
             const name = attachment.name || 'attachment';
             if (attachment.file && typeof File !== 'undefined' && attachment.file instanceof Blob) {
               const source = attachment.file;
@@ -915,17 +946,17 @@ window.AgentChatView = (function () {
               return { missing: name };
             }
             try {
-              const stored = await A.fetchAttachment({ sessionId, attachmentId: attachment.attachmentId });
+              const stored = await chatRequestScope.wait(A.fetchAttachment({ sessionId, attachmentId: attachment.attachmentId }), _requestCurrent);
               if (!stored || !stored.blob) return { missing: name };
               const fileName = name || stored.filename || 'attachment';
               return { file: new File([stored.blob], fileName, {
                 type: attachment.mimeType || stored.blob.type || 'application/octet-stream',
                 lastModified: Date.now(),
               }) };
-            } catch (_) {
+            } catch (_) { if (!_requestCurrent()) return;
               return { missing: name };
             }
-          }));
+          })), _requestCurrent);
 
           if (this._attachmentRestoreToken !== restoreToken || this.sessionId !== sessionId || !messageEl.isConnected) return;
           this.pendingFiles = results.filter(result => result.file).map(result => result.file);
@@ -938,13 +969,13 @@ window.AgentChatView = (function () {
           } else {
             Toast.info('已填入输入框', '确认或修改后发送');
           }
-        } catch (_) {
+        } catch (_) { if (!_requestCurrent()) return;
           if (this._attachmentRestoreToken === restoreToken && this.sessionId === sessionId && messageEl.isConnected) {
             this.pendingFiles = [];
             this._renderTray();
             Toast.warn('附件恢复失败', '请重新选择附件后再发送');
           }
-        } finally {
+        } finally { if (!_requestCurrent()) return;
           if (this._attachmentRestoreToken === restoreToken) this._restoringAttachments = false;
           delete btn.dataset.loading;
         }
@@ -953,11 +984,11 @@ window.AgentChatView = (function () {
       _bindUpload() {
         const input = U.$('#chatFile');
         if (!input) return;
-        input.addEventListener('change', () => {
+        input.addEventListener('change', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           const picked = Array.from(input.files || []);
           input.value = '';
           this._addFiles(picked);
-        });
+        }));
       },
 
       _plusMenu() {
@@ -1057,12 +1088,12 @@ window.AgentChatView = (function () {
         const signal = this._plusMenuEvents.signal;
         const search = menu.querySelector('#chatPlusSearch');
         const file = root.querySelector('#chatFile');
-        trigger.addEventListener('click', e => {
+        trigger.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
           e.stopPropagation();
           if (this._plusMenuOpen()) this._closePlusMenu();
           else this._openPlusMenu();
-        }, {signal});
-        menu.addEventListener('click', e => {
+        }), {signal});
+        menu.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
           e.stopPropagation();
           if (e.target.closest('#chatManageSkills')) {
             this._closePlusMenu();
@@ -1079,31 +1110,31 @@ window.AgentChatView = (function () {
           if (!skillBtn || skillBtn.hidden) return;
           this._selectSkill(skillBtn.dataset.skill);
           this._closePlusMenu();
-        }, {signal});
-        search?.addEventListener('input', () => this._filterPlusMenu(search.value), {signal});
-        search?.addEventListener('keydown', e => {
+        }), {signal});
+        search?.addEventListener('input', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => this._filterPlusMenu(search.value)), {signal});
+        search?.addEventListener('keydown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
             menu.querySelector('[data-skill]:not([hidden]), #chatUpload')?.focus();
           }
-        }, {signal});
-        window.addEventListener('resize', () => this._positionPlusMenu(), {signal});
-        window.addEventListener('scroll', () => this._positionPlusMenu(), {capture: true, signal});
-        window.addEventListener('hashchange', () => {
+        }), {signal});
+        window.addEventListener('resize', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => this._positionPlusMenu()), {signal});
+        window.addEventListener('scroll', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => this._positionPlusMenu()), {capture: true, signal});
+        window.addEventListener('hashchange', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           if (!this._plusMenuOnAssistantPage()) this._closePlusMenu();
-        }, {signal});
-        document.addEventListener('click', e => {
+        }), {signal});
+        document.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
           if (!this._plusMenuOpen()) return;
           if (e.target.closest('#chatPlusMenu') || e.target.closest('#chatAdd')) return;
           this._closePlusMenu();
-        }, {signal});
-        document.addEventListener('keydown', e => {
+        }), {signal});
+        document.addEventListener('keydown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
           if (e.key === 'Escape' && this._plusMenuOpen()) {
             e.preventDefault(); e.stopPropagation();
             this._closePlusMenu(); trigger.focus();
           }
-        }, {capture: true, signal});
-        menu.addEventListener('keydown', e => {
+        }), {capture: true, signal});
+        menu.addEventListener('keydown', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, e => {
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
           const buttons = [...menu.querySelectorAll('button:not(:disabled):not([hidden])')];
           if (!buttons.length) return;
@@ -1112,7 +1143,7 @@ window.AgentChatView = (function () {
           const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1
             : (index + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
           buttons[next].focus();
-        }, {signal});
+        }), {signal});
       },
 
       _addFiles(files) {
@@ -1165,22 +1196,22 @@ window.AgentChatView = (function () {
             ${icon('file')}<span class="att-chip__name" title="${U.esc(f.name)}">${U.esc(f.name)}</span>
             <b class="att-chip__del" data-att-del="${i}" title="移除">${icon('x')}</b></span>`;
         }).join('');
-        U.$$('#attTray [data-att-del]').forEach(b => b.addEventListener('click', () => {
+        U.$$('#attTray [data-att-del]').forEach(b => b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           const [removed] = this.pendingFiles.splice(+b.dataset.attDel, 1);
           if (removed) this._releasePreviewUrl(removed);
           this._renderTray();
-        }));
+        })));
       },
 
       _bindImageZoom(root) {
         if (!root || root.dataset.agentImageZoomBound) return;
         root.dataset.agentImageZoomBound = 'true';
-        root.addEventListener('dblclick', event => {
+        root.addEventListener('dblclick', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
           const image = event.target.closest('.att-chip__thumb, .bubble__att-thumb');
           if (!image || !root.contains(image)) return;
           event.preventDefault();
           this._openImagePreview(image.currentSrc || image.src);
-        });
+        }));
       },
 
       _openImagePreview(src) {
@@ -1204,9 +1235,9 @@ window.AgentChatView = (function () {
           modal.close();
         };
         document.addEventListener('keydown', onKeydown);
-        modal.el.addEventListener('click', event => {
+        modal.el.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, event => {
           if (event.target === modal.el || event.target.closest('[data-close]')) close();
-        });
+        }));
         this._imagePreviewClose = close;
       },
 
@@ -1258,9 +1289,11 @@ window.AgentChatView = (function () {
       _loadStoredImagePreviews(root, sessionId) {
         if (!root || typeof A.fetchAttachment !== 'function') return;
         root.querySelectorAll('[data-chat-attachment-preview]').forEach(async placeholder => {
+          const _requestCurrent = chatRequestScope.capture(typeof Router !== 'undefined' ? Router.current : null);
+
           const attachmentId = placeholder.dataset.chatAttachmentPreview;
           try {
-            const stored = await A.fetchAttachment({ sessionId, attachmentId });
+            const stored = await chatRequestScope.wait(A.fetchAttachment({ sessionId, attachmentId }), _requestCurrent);
             if (!stored || !stored.blob) return;
             const url = this._createBlobPreviewUrl(stored.blob);
             if (!url) return;
@@ -1270,7 +1303,7 @@ window.AgentChatView = (function () {
               return;
             }
             placeholder.innerHTML = `<img class="bubble__att-thumb" src="${U.esc(url)}" alt="图片预览" title="双击放大查看">`;
-          } catch (_) {
+          } catch (_) { if (!_requestCurrent()) return;
             // Keep the attachment placeholder visible if the stored image cannot be loaded.
           }
         });
@@ -1309,7 +1342,7 @@ window.AgentChatView = (function () {
        */
       toolsPanelHtml(entries, isOpen) {
         // meta 条目是随消息落库的内部标记（如越界判定），不是工具调用，不进面板
-        entries = (entries || []).filter(e => e && e.kind !== 'meta' && e.kind !== 'ui_action' && e.kind !== 'web_question');
+        entries = (entries || []).filter(e => e && e.kind !== 'meta' && e.kind !== 'ui_action' && e.kind !== 'web_question' && e.kind !== 'draft_refs' && e.kind !== 'draft_revoke' && e.kind !== 'action');
         if (!entries.length) return '';
         const hasRunning = entries.some(e => (e.kind || (e.text ? 'think' : 'tool')) !== 'think' && (e.ok === undefined || e.ok === null));
         const heading = hasRunning
@@ -1324,12 +1357,12 @@ window.AgentChatView = (function () {
             return `<div class="tools__think">${icon('bulb')}<span${liveId}>${U.esc(e.text || '')}</span></div>`;
           }
           const running = e.ok === undefined || e.ok === null;
-          const waiting = !running && !!e.pending;           // 写操作被闸门拦下 = 待批准
+          const waiting = !running && !!(e.pending || e.needsChoice);           // 写操作被闸门拦下 = 待批准
           const dot = waiting ? 'is-pend' : (e.ok ? 'is-ok' : 'is-bad');
           const indicator = running
             ? '<span class="tools__spinner" aria-hidden="true"></span>'
             : `<span class="tools__dot ${dot}" aria-hidden="true"></span>`;
-          const stateText = running ? '运行中…' : (waiting ? '待批准' : (e.ok ? '完成' : '失败'));
+          const stateText = running ? '运行中…' : (waiting ? (e.needsChoice ? '待选择' : '待批准') : (e.ok ? '完成' : '失败'));
           const args = JSON.stringify(e.args || {});
           const short = args.length > 150 ? args.slice(0, 150) + '…' : args;
           return `<div class="tools__item">
@@ -1386,9 +1419,9 @@ window.AgentChatView = (function () {
         const mName = { lecture: '讲授法', guided: '引导式', case: '案例式', heuristic: '启发式', fun: '趣味式' }[m.method] || '';
         const cites = (m.citations || []);
         const toolLogJson = U.esc(JSON.stringify(m.toolLog || []));
-        return `<div class="msg msg--ai" data-tool-log="${toolLogJson}"><div class="msg__av msg__av--mark">${assistantMark()}</div>
+        return `<div class="msg msg--ai" data-tool-log="${toolLogJson}" data-msg-id="${U.esc(m.messageId || '')}"><div class="msg__av msg__av--mark">${assistantMark()}</div>
           <div class="msg__wrap">
-            <div class="bubble">${this.toolsPanelHtml(m.toolLog, false)}<div class="bubble__body">${mdToHtml(m.content, { escapeHtml: !!cfg.safeMarkdown })}</div>
+            <div class="bubble">${this.toolsPanelHtml(m.toolLog, false)}<div class="bubble__body">${mdToHtml(m.content)}</div>
               ${cites.length ? `
               <div class="cite">
                 <button class="cite__head">${icon('shield')} 原文溯源（${cites.length} 处）<span class="caret" style="width:14px;height:14px">${icon('chevronDown')}</span></button>
@@ -1424,7 +1457,9 @@ window.AgentChatView = (function () {
                 <button data-fb="up" title="有帮助" aria-label="有帮助">${icon('thumbUp')}</button>
                 <button data-fb="down" title="没帮助" aria-label="没帮助">${icon('thumbDown')}</button>
                 <button data-copy="1" title="复制回答" aria-label="复制回答">${icon('copy')}</button>
-                <button data-regen="1" title="重新生成回答并回滚已执行动作" aria-label="重新生成">${icon('refresh')}</button>
+                ${(m.toolLog || []).some(e => e.kind === 'draft_revoke') ? '<span class="fz-12 t-dim">关联草稿已撤销</span>' : ''}
+                ${m.canRevokeDrafts && A.revokeDrafts ? `<button data-revoke-drafts="${U.esc(m.messageId)}" title="仅撤销本回答关联的未发布草稿">撤销草稿</button>` : ''}
+                <button data-regen="1" title="追加生成新回答，保留历史与已执行动作" aria-label="重新生成">${icon('refresh')}</button>
               </span>
             </div>
           </div></div>`;
@@ -1515,21 +1550,21 @@ window.AgentChatView = (function () {
           const images = Array.from(wrapper.querySelectorAll('[data-question-image-src]'));
           if (!images.length) return;
           let timer;
-          const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('image timeout')), 12000); });
+          const timeout = new Promise((_, reject) => { timer = setTimeout(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => reject(new Error('image timeout'))), 12000); });
           const loaded = Promise.all(images.map(img => new Promise((resolve, reject) => {
             img.onload = () => img.naturalWidth > 0 ? resolve() : reject(new Error('empty image'));
             img.onerror = () => reject(new Error('image unavailable'));
             img.src = img.dataset.questionImageSrc;
             if (img.complete && img.naturalWidth > 0) resolve();
           })));
-          Promise.race([loaded, timeout]).then(() => {
+          Promise.race([loaded, timeout]).then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             wrapper.querySelector('.web-question').hidden = false;
             wrapper.querySelector('.web-question-state').hidden = true;
             images.forEach(image => bindQuestionImage(image.closest('figure'), image));
-          }).catch(() => {
+          })).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             wrapper.querySelector('.web-question')?.remove();
             wrapper.querySelector('.web-question-state').textContent = '已跳过无法完整显示配图的题目。';
-          }).finally(() => { clearTimeout(timer); });
+          })).finally(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => { clearTimeout(timer); }));
         });
       },
 
@@ -1548,6 +1583,10 @@ window.AgentChatView = (function () {
       },
 
       async applyUiPlan(plan, auto = false, fromView = cfg.viewKey, confirmed = false, confirmationGuard = () => true) {
+        const routeCurrent = chatRequestScope.capture(typeof Router !== 'undefined' ? Router.current : null);
+        const historyRevision = this._historyRevision;
+        const _requestCurrent = () => routeCurrent() && historyRevision === this._historyRevision;
+
         if (auto || !confirmed || !confirmationGuard()) return false;
         if (typeof AgentUI === 'undefined') return false;
         const origin = this._openSessionStorageInfo();
@@ -1556,9 +1595,9 @@ window.AgentChatView = (function () {
         const files = [];
         for (const attachment of plan.attachments || []) {
           try {
-            const result = await A.fetchAttachment({ sessionId: plan.sessionId || this.sessionId, attachmentId: attachment.attachmentId });
+            const result = await chatRequestScope.wait(A.fetchAttachment({ sessionId: plan.sessionId || this.sessionId, attachmentId: attachment.attachmentId }), _requestCurrent);
             files.push(new File([result.blob], attachment.name, { type: attachment.mimeType || result.blob.type }));
-          } catch (_) {
+          } catch (_) { if (!_requestCurrent()) return;
             Toast.warn('附件无法读取，请重新上传后准备界面');
             return false;
           }
@@ -1582,30 +1621,32 @@ window.AgentChatView = (function () {
         U.$$('[data-agent-cancel]', U.$('#chatLog')).forEach(button => {
           if (button.dataset.bound) return;
           button.dataset.bound = '1';
-          button.addEventListener('click', () => {
+          button.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             const card = button.closest('.agent-navigation-choice');
             if (card) card.dataset.cancelled = '1';
             card?.querySelectorAll('button').forEach(item => { item.disabled = true; });
             if (card) card.querySelector('[data-agent-choice-status]').textContent = '已取消，未执行界面操作。';
-          });
+          }));
         });
         U.$$('[data-agent-ui]', U.$('#chatLog')).forEach(button => {
           if (button.dataset.bound) return;
           button.dataset.bound = '1';
-          button.addEventListener('click', async () => {
+          button.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, async () => {
+            const _requestCurrent = chatRequestScope.capture(typeof Router !== 'undefined' ? Router.current : null);
+
             if (!stillCurrent()) return Toast.info('当前对话或账号已变化，请在当前界面重新确认。');
             let plan;
-            try { plan = JSON.parse(button.dataset.agentUi); } catch (_) { return; }
+            try { plan = JSON.parse(button.dataset.agentUi); } catch (_) { if (!_requestCurrent()) return;  return; }
             const card = button.closest('.agent-navigation-choice');
             button.disabled = true;
-            try { await this.applyUiPlan(plan, false, cfg.viewKey, true, () => card?.dataset.cancelled !== '1'); }
-            finally { button.disabled = card?.dataset.cancelled === '1'; }
-          });
+            try { await chatRequestScope.wait(this.applyUiPlan(plan, false, cfg.viewKey, true, () => card?.dataset.cancelled !== '1'), _requestCurrent); }
+            finally { if (!_requestCurrent()) return;  button.disabled = card?.dataset.cancelled === '1'; }
+          }));
         });
         U.$$('[data-agent-choice]', U.$('#chatLog')).forEach(button => {
           if (button.dataset.bound) return;
           button.dataset.bound = '1';
-          button.addEventListener('click', () => {
+          button.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             const text = (button.dataset.agentChoice || '').trim();
             if (!text || this.busy) {
               if (this.busy) Toast.info('正在生成中', '请等待当前回答完成');
@@ -1619,7 +1660,7 @@ window.AgentChatView = (function () {
               });
             }
             this.ask(text);
-          });
+          }));
         });
         if (typeof AgentUI !== 'undefined' && AgentUI.preview) {
           U.$$('[data-preview-job]', U.$('#chatLog')).forEach(slot => {
@@ -1630,18 +1671,18 @@ window.AgentChatView = (function () {
         U.$$('.cite__head', U.$('#chatLog')).forEach(h => {
           if (h.dataset.bound) return;
           h.dataset.bound = '1';
-          h.addEventListener('click', () => h.closest('.cite').classList.toggle('is-open'));
+          h.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => h.closest('.cite').classList.toggle('is-open')));
         });
         // 思考/工具折叠面板（历史消息与最终消息）
         U.$$('.tools__head', U.$('#chatLog')).forEach(h => {
           if (h.dataset.bound) return;
           h.dataset.bound = '1';
-          h.addEventListener('click', () => h.closest('.tools').classList.toggle('is-open'));
+          h.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => h.closest('.tools').classList.toggle('is-open')));
         });
         U.$$('[data-fb]', U.$('#chatLog')).forEach(b => {
           if (b.dataset.bound) return;
           b.dataset.bound = '1';
-          b.addEventListener('click', () => {
+          b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             // 2026-10-15：纯前端点赞状态（不写后端）；互斥：同消息内 up/down 二选一
             const wrap = b.closest('.msg__acts');
             const isUp = b.dataset.fb === 'up';
@@ -1665,75 +1706,64 @@ window.AgentChatView = (function () {
             if (!isUp) {
               Toast.ok('反馈已提交', '将用于 AI 知识库迭代优化');
             }
-          });
+          }));
         });
-        // 2026-10-15：重新生成 —— 删除当前 AI 消息的 DOM 节点 + 回滚 save_question_draft 产生的草稿，
-        // 复用 ask() 重新发起同一问题（用户消息文本从最近的 .msg--me 取）。
+        // Regeneration appends another exchange; existing answers and side effects remain.
         U.$$('[data-regen]', U.$('#chatLog')).forEach(b => {
           if (b.dataset.bound) return;
           b.dataset.bound = '1';
-          b.addEventListener('click', async () => {
-            if (b.dataset.loading === '1' || this.busy) {
-              Toast.info('正在生成中', '请等待当前回答完成');
-              return;
-            }
+          b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
+            if (this.busy) { Toast.info('正在生成中', '请等待当前回答完成'); return; }
             const aiMsg = b.closest('.msg');
-            if (!aiMsg) return;
-            const userMsg = aiMsg.previousElementSibling;
-            const textEl = userMsg && userMsg.classList.contains('msg--me')
-              ? userMsg.querySelector('.msg__user-text') : null;
-            const question = textEl ? textEl.textContent.trim() : '';
+            let userMsg = aiMsg?.previousElementSibling;
+            while (userMsg && !userMsg.classList.contains('msg--me')) userMsg = userMsg.previousElementSibling;
+            const question = userMsg?.querySelector('.msg__user-text')?.textContent.trim();
             if (!question) { Toast.warn('无法重新生成', '没有找到原问题文本'); return; }
-
-            // 1) 从 tool_log 提取所有 save_question_draft 成功调用的 draft_id，回滚
-            const toolLog = JSON.parse(aiMsg.dataset.toolLog || '[]');
-            const draftIds = toolLog
-              .filter(x => x && x.kind === 'tool' && x.name === 'save_question_draft' && x.ok === true)
-              .map(x => x.draft_id || x.result && x.result.draft_id)
-              .filter(Boolean);
-            for (const did of draftIds) {
-              try { await API.question.draftDelete({ draftId: did }); }
-              catch (_) { /* 删除失败不阻塞重新生成 */ }
-            }
-
-            // 2) 删除当前 AI 消息 DOM
-            aiMsg.remove();
-
-            // 3) 重新发起 ask：会渲染新 user + 流式 AI 气泡
             this.ask(question);
-            if (draftIds.length) {
-              Toast.info('已回滚', `回滚 ${draftIds.length} 个由本轮产生的草稿`);
-            }
-          });
+          }));
+        });
+        U.$$('[data-revoke-drafts]', U.$('#chatLog')).forEach(b => {
+          if (b.dataset.bound) return;
+          b.dataset.bound = '1';
+          b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, async () => {
+            const current = chatRequestScope.capture(typeof Router !== 'undefined' ? Router.current : null);
+            if (this.busy || !confirm('撤销该回答关联的未发布草稿？已发布题目和历史回答会保留。')) return;
+            b.disabled = true;
+            try {
+              const result = await chatRequestScope.wait(A.revokeDrafts({ messageId: b.dataset.revokeDrafts }), current);
+              Toast.ok('草稿已撤销', `本次移除 ${result.revoked.length} 道未发布草稿`);
+              this.loadSession(this.sessionId);
+            } catch (err) { if (current()) { b.disabled = false; Toast.warn(err.message || '撤销失败，未确认已撤销'); } }
+          }));
         });
         // 复制回答（此前是死按钮：渲染了图标但没有任何事件与剪贴板调用）
         U.$$('[data-copy]', U.$('#chatLog')).forEach(b => {
           if (b.dataset.bound) return;
           b.dataset.bound = '1';
-          b.addEventListener('click', () => copyAnswer(b));
+          b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => copyAnswer(b)));
         });
         U.$$('[data-user-copy]', U.$('#chatLog')).forEach(b => {
           if (b.dataset.bound) return;
           b.dataset.bound = '1';
-          b.addEventListener('click', () => copyUserMessage(b));
+          b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => copyUserMessage(b)));
         });
         U.$$('[data-user-edit]', U.$('#chatLog')).forEach(b => {
           if (b.dataset.bound) return;
           b.dataset.bound = '1';
-          b.addEventListener('click', () => this.editUserMessage(b));
+          b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => this.editUserMessage(b)));
         });
         // AI 建议的界面动作（工具 suggest_action 的结果）：白名单校验后才执行
         U.$$('[data-agent-action]', U.$('#chatLog')).forEach(b => {
           if (b.dataset.bound) return;
           b.dataset.bound = '1';
-          b.addEventListener('click', () => {
+          b.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             if (!stillCurrent()) return Toast.info('当前对话或账号已变化，请在当前界面重新确认。');
             let act = null;
             try { act = JSON.parse(b.dataset.agentAction || 'null'); } catch (e) { act = null; }
             if (!cfg.applyAction(act)) {
               Toast.warn('这个建议暂时无法直接打开', '请从左侧导航手动进入');
             }
-          });
+          }));
         });
         // 待批准写操作（P2c）：确认 / 拒绝 —— 直接调后端接口，参数以服务端落库的为准。
         // apiGroup 用本实例的接口组：学生/教师走 /agent/actions/*，管理员走 /admin/agent/actions/*。
@@ -1750,6 +1780,34 @@ window.AgentChatView = (function () {
         log.querySelectorAll('*').forEach(el => {
           if (!el.className && el.childElementCount === 0 && badText.test(el.textContent || '')) el.remove();
         });
+      },
+
+      _clearGhost() {
+        const input = U.$(cfg.containerId)?.querySelector('#chatInput');
+        if (!input || !input.classList.contains('is-ghost')) return;
+        input.classList.remove('is-ghost');
+        input.value = '';
+        input.style.height = 'auto';
+        input.dispatchEvent(new Event('input'));
+      },
+
+      _loadStarterSuggestion() {
+        if (!cfg.starterSuggestion || !API.student || !API.student.starterSuggestion) return;
+        const input = U.$(cfg.containerId)?.querySelector('#chatInput');
+        if (!input || this.sessionId !== 'new' || this.activeSkillId) return;
+        if (input.value && !input.classList.contains('is-ghost')) return;
+        const courseId = API.config.activeCourseId;
+        const revision = this._starterRequest = (this._starterRequest || 0) + 1;
+        API.student.starterSuggestion().then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, data => {
+          if (this._starterRequest !== revision || !input.isConnected) return;
+          if (this.sessionId !== 'new' || this.activeSkillId || API.config.activeCourseId !== courseId) return;
+          if (input.value && !input.classList.contains('is-ghost')) return;
+          const text = String((data && data.text) || '').trim();
+          if (!text) { this._clearGhost(); return; }
+          input.value = text;
+          input.classList.add('is-ghost');
+          input.dispatchEvent(new Event('input'));
+        })).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {}));
       },
 
       scroll() {
@@ -1790,7 +1848,7 @@ window.AgentChatView = (function () {
         if (cfg.customSkills !== 'student' || !root || !API.config.activeCourseId) return;
         const courseId = API.config.activeCourseId;
         const revision = this._courseSkillRequest = (this._courseSkillRequest || 0) + 1;
-        API.skills.list(courseId).then(result => {
+        API.skills.list(courseId).then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, result => {
           if (this._courseSkillRequest !== revision || API.config.activeCourseId !== courseId || U.$(cfg.containerId) !== root) return;
           this._courseSkillCourse = courseId;
           this._courseSkills = (result.list || []).map(skill => ({ ...skill, icon: 'sparkle' }));
@@ -1800,7 +1858,7 @@ window.AgentChatView = (function () {
           this._paintSkill();
           this._filterPlusMenu(this._plusMenu()?.querySelector('#chatPlusSearch')?.value || '');
           this._positionPlusMenu();
-        }).catch(() => {
+        })).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
           if (this._courseSkillRequest !== revision || API.config.activeCourseId !== courseId || U.$(cfg.containerId) !== root) return;
           this._courseSkillCourse = courseId;
           this._courseSkills = [];
@@ -1808,7 +1866,7 @@ window.AgentChatView = (function () {
           if (list) list.innerHTML = this._skillMenuHtml() + '<p class="composer-plus-menu__empty">课程定制技能加载失败，重开菜单可重试。</p>';
           if (!this._isWorking() && !this._activeSkill()) this.activeSkillId = null;
           this._paintSkill();
-        });
+        }));
       },
 
       _activeSkill() {
@@ -1818,6 +1876,7 @@ window.AgentChatView = (function () {
       _selectSkill(id) {
         const skill = this._availableSkills().find(s => s.id === id);
         if (!skill) return;
+        this._clearGhost();
         this.activeSkillId = skill.id;
         this._paintSkill();
         U.$('#chatInput')?.focus();
@@ -1843,12 +1902,14 @@ window.AgentChatView = (function () {
           }
         }
         if (input) input.placeholder = (skill && skill.hint) || cfg.placeholder;
+        if (!skill && this.sessionId === 'new') this._loadStarterSuggestion();
         U.$$('#chatPlusMenu [data-skill]').forEach(btn => {
           btn.classList.toggle('is-active', btn.dataset.skill === (skill && skill.id));
         });
       },
 
       loadSession(sid) {
+        const historyRevision = this._historyRevision = (this._historyRevision || 0) + 1;
         if (this.busy) {
           Toast.info('请先停止当前回答，再切换会话');
           return;
@@ -1863,6 +1924,7 @@ window.AgentChatView = (function () {
         this._clearPreviewUrls();
         this.pendingFiles = [];
         this._renderTray();
+        this._clearGhost();
         this.activeSkillId = null;
         this._paintSkill();
         const log = U.$('#chatLog');
@@ -1878,8 +1940,8 @@ window.AgentChatView = (function () {
 
         log.innerHTML = `<div class="msg msg--ai"><div class="msg__av msg__av--mark">${assistantMark()}</div><div class="msg__wrap"><div class="bubble"><span class="typing"><i></i><i></i><i></i></span> <span class="fz-12 t-dim">加载会话中…</span></div></div></div>`;
         const requestedSessionId = this.sessionId;
-        A.messages({ sessionId: sid }).then(list => {
-          if (this.sessionId !== requestedSessionId || U.$('#chatLog') !== log) return;
+        A.messages({ sessionId: sid }).then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, list => {
+          if (historyRevision !== this._historyRevision || this.sessionId !== requestedSessionId || U.$('#chatLog') !== log) return;
           if (!list || list.length === 0) {
             log.innerHTML = `<div class="msg msg--ai"><div class="msg__av msg__av--mark">${assistantMark()}</div><div class="msg__wrap"><div class="bubble t-dim">该会话暂无消息，可能已被清理</div></div></div>`;
           } else {
@@ -1895,10 +1957,10 @@ window.AgentChatView = (function () {
           this.bindCites();
           this._loadStoredImagePreviews(log, requestedSessionId);
           this.scroll();
-        }).catch(() => {
-          if (this.sessionId !== requestedSessionId || U.$('#chatLog') !== log) return;
+        })).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
+          if (historyRevision !== this._historyRevision || this.sessionId !== requestedSessionId || U.$('#chatLog') !== log) return;
           log.innerHTML = `<div class="msg msg--ai"><div class="msg__av msg__av--mark">${assistantMark()}</div><div class="msg__wrap"><div class="bubble t-dim">加载会话失败，请重试</div></div></div>`;
-        });
+        }));
       },
 
       _openSessionStorageInfo() {
@@ -2002,15 +2064,15 @@ window.AgentChatView = (function () {
           if (!p) return;
           p.innerHTML = this.toolsPanelHtml(this._tools, this._toolsOpen);
           const head = p.querySelector('.tools__head');
-          if (head) head.addEventListener('click', () => {
+          if (head) head.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             this._toolsOpen = !this._toolsOpen;
             p.querySelector('.tools').classList.toggle('is-open', this._toolsOpen);
-          });
+          }));
         };
         const appendDelta = (delta) => {
           // Markdown 增量：按累积全文重渲染（约数百字，开销可忽略），保证半截语法也能正常显示
           this._acc += delta;
-          setText(mdToHtml(this._acc, { escapeHtml: !!cfg.safeMarkdown }));
+          setText(mdToHtml(this._acc));
           this.scroll();
         };
         // 编排轮的过渡文本 → 收进折叠面板的"思考"区（模仿智能体行为）
@@ -2020,7 +2082,7 @@ window.AgentChatView = (function () {
             this._tools.push({ kind: 'think', text });
             const i = this._acc.lastIndexOf(text);
             this._acc = i >= 0 ? this._acc.slice(0, i) + this._acc.slice(i + text.length) : '';
-            setText(mdToHtml(this._acc, { escapeHtml: !!cfg.safeMarkdown }));
+            setText(mdToHtml(this._acc));
           }
         };
 
@@ -2036,7 +2098,7 @@ window.AgentChatView = (function () {
             kp: c.kp || c.section || ''
           }));
           log.insertAdjacentHTML('beforeend', this.tpl({
-            role: 'ai', content: cfg.safeMarkdown ? (this._final || '') : mdToHtml(this._final || ''),
+            role: 'ai', content: this._final || '',
             citations: cites, outOfScope: payload.outOfScope,
             toolLog: this._tools,
             actions: this._actions || [],
@@ -2051,6 +2113,7 @@ window.AgentChatView = (function () {
           this._ctrl = null;
           this._setSendMode(false);
           this.refreshSessions();
+          this.loadSession(this.sessionId);
           this._uiPlans = [];
         };
         const fail = (msg) => {
@@ -2089,16 +2152,18 @@ window.AgentChatView = (function () {
           }
         };
 
+        const historyRevision = this._historyRevision;
+        const isTurnCurrent = () => historyRevision === this._historyRevision;
         A.chatStream(
           { question, sessionId: this.sessionId, files: files, skillId: this.activeSkillId || undefined },
           {
-            onMeta: (d) => {
+            onMeta: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;
               if (d.sessionId && d.sessionId !== this.sessionId) {
                 this.sessionId = d.sessionId;
                 this._rememberOpenSessionId();
               }
-            },
-            onToolStart: (d) => {
+            }),
+            onToolStart: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;
               const c = $id('streamCursor'); if (c) c.remove();
               // 新工具轮开始：结束所有未完成的 think 条目（防止跨轮拼接与重复 id）
               this._tools.forEach(e => { if (e.live) e.live = false; });
@@ -2106,10 +2171,14 @@ window.AgentChatView = (function () {
               this._tools.push({ kind: 'tool', name: d.name, args: d.args, ok: null });  // null=运行中
               renderPanel();
               this.scroll();
-            },
-            onToolEnd: (d) => {
+            }),
+            onToolEnd: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;
               const entry = [...this._tools].reverse().find(x => x.kind === 'tool' && x.name === d.name && x.ok === null);
-              if (entry) entry.ok = !(d.preview && (d.preview.error || d.preview.ok === false || d.preview.needsChoice));
+              if (entry) {
+                entry.ok = d.ok === true;
+                entry.pending = !!d.preview?.pending;
+                entry.needsChoice = !!d.preview?.needsChoice;
+              }
               if (d.name === 'prepare_web_question' && d.preview?.ok && d.preview.question) {
                 this._tools.push({ kind: 'web_question', question: d.preview.question });
               }
@@ -2119,14 +2188,14 @@ window.AgentChatView = (function () {
                 this._tools.push({ kind: 'ui_action', plan });
               }
               renderPanel();
-            },
-            onContent: (d) => {
+            }),
+            onContent: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;
               const c = $id('streamCursor'); if (c) c.remove();
               // content 事件 data 为 JSON（{delta}）；兼容潜在的裸文本/解析降级形态
               const delta = typeof d === 'string' ? d : (d && (d.delta != null ? d.delta : d.raw)) || '';
               appendDelta(delta);
-            },
-            onThink: (d) => {
+            }),
+            onThink: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;
               // 模型内部推理实时流入折叠面板（轻量更新，不整面板重渲染）
               const delta = typeof d === 'string' ? d : (d && (d.delta != null ? d.delta : d.raw)) || '';
               if (!delta) return;
@@ -2141,24 +2210,25 @@ window.AgentChatView = (function () {
               if (span) span.textContent = entry.text;
               const now = Date.now();
               if (now - (this._lastScroll || 0) > 300) { this._lastScroll = now; this.scroll(); }
-            },
-            onCitations: (d) => { this._cites = (d && d.items) || []; },
-            onAction: (d) => { this._actions = (d && d.actions) || []; },
-            onLog: () => {},
-            onDraft: () => {},
-            onError: (d) => fail(d && d.message),
-            onDone: (d) => {
+            }),
+            onCitations: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;  this._cites = (d && d.items) || []; }),
+            onAction: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;  this._actions = (d && d.actions) || []; }),
+            onLog: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => { if (!isTurnCurrent()) return; }),
+            onDraft: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => { if (!isTurnCurrent()) return; }),
+            onError: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => isTurnCurrent() && (fail(d && d.message))),
+            onDone: chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (d) => { if (!isTurnCurrent()) return;
               if (this._settled) return;      // 已被「停止」收尾过就不再重复渲染
               this._final = this._acc || '';
               finish({ citations: this._cites || [], outOfScope: !!(d && d.outOfScope) });
-            },
+            }),
           },
           // 「停止生成」：AbortSignal 交给 fetch，点停止时立即中止并走 finishStopped()
           { signal: this._ctrl ? this._ctrl.signal : undefined }
-        ).catch((e) => {
+        ).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (e) => {
+          if (!isTurnCurrent()) return;
           if (this._stopped && !this._settled) { finishStopped(); return; }
           if (!this._settled) fail(e && e.message);
-        });
+        }));
       },
 
       /**
@@ -2207,7 +2277,7 @@ window.AgentChatView = (function () {
           const sid = this.sessionId;
           if (sid && sid !== 'new' && A.stopChat) {
             // 先请服务端收尾（失败也不阻塞 UI；吞掉 rejection，避免未捕获异常）
-            Promise.resolve().then(() => A.stopChat({ sessionId: sid })).catch(() => {});
+            Promise.resolve().then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => A.stopChat({ sessionId: sid }))).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {}));
           }
         }
         if (previewBusy && preview.stopActiveGeneration) preview.stopActiveGeneration();
@@ -2233,36 +2303,36 @@ window.AgentChatView = (function () {
         </div>`).join('') : '<p class="chat__history-empty">暂无历史对话<br>开始对话后会保存在这里</p>';
         // 打开会话
         U.$$('#sessBox [data-sid]').forEach(item => {
-          item.addEventListener('click', () => {
+          item.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
             const sid = item.dataset.sid;
             this.loadSession(sid);
-          });
+          }));
         });
         // 删除（两次点击确认，避免误删）
         U.$$('#sessBox [data-del]').forEach(btn => {
-          btn.addEventListener('click', (e) => {
+          btn.addEventListener('click', chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, (e) => {
             e.stopPropagation();
             const sid = btn.dataset.del;
             if (!btn.dataset.armed) {
               btn.dataset.armed = '1';
               btn.classList.add('is-arm');
               btn.title = '再次点击确认删除';
-              setTimeout(() => { btn.dataset.armed = ''; btn.classList.remove('is-arm'); btn.title = '删除会话'; }, 3000);
+              setTimeout(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => { btn.dataset.armed = ''; btn.classList.remove('is-arm'); btn.title = '删除会话'; }), 3000);
               return;
             }
-            A.deleteSession({ sessionId: sid }).then(() => {
+            A.deleteSession({ sessionId: sid }).then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, () => {
               Toast.ok('会话已删除');
               if (sid === this.sessionId) {
                 this.loadSession('new');
               }
-              A.sessions().then(r2 => this.renderSessions(r2));
-            }).catch(err => Toast.err('删除失败', err && err.message));
-          });
+              A.sessions().then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, r2 => this.renderSessions(r2)));
+            })).catch(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, err => Toast.err('删除失败', err && err.message)));
+          }));
         });
       },
 
       refreshSessions() {
-        A.sessions().then(r => this.renderSessions(r));
+        A.sessions().then(chatRequestScope.guard(typeof Router !== 'undefined' ? Router.current : null, r => this.renderSessions(r)));
       }
     };
 

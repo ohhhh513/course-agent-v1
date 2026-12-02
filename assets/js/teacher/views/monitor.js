@@ -378,7 +378,7 @@
               <div class="card card--flat card--pad" style="text-align:center"><b class="mono" style="font-size:21px;display:block">${p.metrics.completion}%</b><span class="fz-11 t-dim">完成率</span></div>
               <div class="card card--flat card--pad" style="text-align:center"><b class="mono" style="font-size:21px;display:block;color:var(--brand-400)">${p.metrics.mastery}%</b><span class="fz-11 t-dim">学习完成率</span></div>
               <div class="card card--flat card--pad" style="text-align:center"><b class="mono" style="font-size:21px;display:block;color:var(--accent-500)">${p.metrics.goal}%</b><span class="fz-11 t-dim">目标达成</span></div>
-              <div class="card card--flat card--pad" style="text-align:center"><b class="mono" style="font-size:21px;display:block;color:var(--ok)">${p.metrics.accuracy}%</b><span class="fz-11 t-dim">练习正确率</span></div>
+              <div class="card card--flat card--pad" style="text-align:center"><b class="mono" style="font-size:21px;display:block;color:var(--ok)">${p.metrics.accuracy == null ? '暂无作答' : p.metrics.accuracy + '%'}</b><span class="fz-11 t-dim">当前课程每题最近一次正确率</span></div>
             </div>
           </div>
           <div style="padding:18px">

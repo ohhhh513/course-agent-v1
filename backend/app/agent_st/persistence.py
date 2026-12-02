@@ -4,7 +4,12 @@ persistence —— agent_st 对正式数据库模型的统一访问点。
 """
 from sqlalchemy.orm import sessionmaker
 
-from ..database import SessionLocal, engine  # noqa: F401
+from ..database import SessionLocal as _SessionFactory, engine  # noqa: F401
+
+
+def SessionLocal():
+    from app.services.action_transactions import scoped_session
+    return scoped_session(_SessionFactory)
 from ..models.ai import ChatSession, ChatMessage
 from ..models.agent_st import STQuestionDraft
 from ..models.graph import GraphNode, GraphLink, KpDetail

@@ -43,7 +43,9 @@
         <button data-t="exam">${icon('file')} 试卷测验</button>
         <button data-t="recycle">${icon('trash')} 回收站</button>
       </div>
+      <div class="row" style="margin-bottom:12px"><button class="btn btn--sm" id="ragSyncStatus">知识库同步状态 / 重试</button></div>
       <div id="qBody"></div>`;
+      U.$('#ragSyncStatus', el).addEventListener('click', () => this.showIndexStatus());
       U.$$('#qTabs button', el).forEach(b => b.addEventListener('click', () => {
         if (this.tab === 'exam' && b.dataset.t !== 'exam') window.TeacherExamResults?.close();
         U.$$('#qTabs button', el).forEach(x => x.classList.remove('is-active'));
@@ -60,6 +62,30 @@
       else if (this.tab === 'exam') TeacherExams.render();
       else this.renderGen();
       U.$$('#qTabs button', el).forEach(b => b.classList.toggle('is-active', b.dataset.t === this.tab));
+    },
+
+    async showIndexStatus() {
+      const course = API.config.activeCourseId;
+      try {
+        const data = await API.request('GET', '/agent/ingest/sync-status');
+        if (course !== API.config.activeCourseId) return;
+        Modal.open({ title: '知识库同步', body: (data.jobs || []).map(j =>
+          `<p>${U.esc(j.source === 'bank' ? '题库' : j.source)}：${U.esc(j.status)} · ${U.esc(j.message || '')}</p>`).join('') || '暂无同步记录。旧索引可通过重新建库更新。',
+          footer: '<button class="btn" data-close>关闭</button><button class="btn btn--primary" id="ragRetry">重试待更新 / 失败项</button><button class="btn" id="ragRebuild">重建本课程知识库</button>',
+          onMount(ov, close) {
+            U.$('#ragRebuild', ov).addEventListener('click', async () => {
+              if (course !== API.config.activeCourseId) return;
+              try { await API.request('POST', '/agent/ingest/rebuild'); close(); Toast.ok('已排队重建，请稍后刷新状态'); }
+              catch (err) { Toast.warn(err.message || '重建失败'); }
+            });
+            U.$('#ragRetry', ov).addEventListener('click', async () => {
+              if (course !== API.config.activeCourseId) return;
+              try { await API.request('POST', '/agent/ingest/retry'); close(); Toast.ok('已重新排队'); }
+              catch (err) { Toast.warn(err.message || '重试失败'); }
+            });
+          }
+        });
+      } catch (err) { if (course === API.config.activeCourseId) Toast.warn(err.message || '状态读取失败'); }
     },
 
     showDrafts() {
@@ -566,7 +592,7 @@
             return;
           }
           API.question.remove({ qId: b.dataset.pdel }).then(() => {
-            Toast.ok('已移入回收站', '7 天内可在「回收站」恢复');
+            Toast.ok('已移入回收站', '可在「回收站」恢复，历史记录保留');
             this.loadDrafts();
           }).catch(err => Toast.err('删除失败', err && err.message));
         }));
@@ -957,7 +983,7 @@
           if (!qId) return;
           b.disabled = true;
           API.question.remove({ qId }).then(() => {
-            Toast.ok('已移入回收站', '7 天内可在「回收站」恢复');
+            Toast.ok('已移入回收站', '可在「回收站」恢复，历史记录保留');
             this.loadBank();
           }).catch(err => {
             b.disabled = false;
@@ -1046,7 +1072,7 @@
             <h3>${icon('trash')} 习题回收站</h3>
             <span class="badge badge--outline">${list.length} 题</span>
             <span class="spacer"></span>
-            <span class="fz-12 t-dim">下架后保留 7 天，到期自动永久删除</span>
+            <span class="fz-12 t-dim">下架保留历史，不自动删除</span>
           </div>
           <div class="card__body card__body--flush">
             ${list.length ? `<div class="tbl-wrap"><table class="tbl" style="width:100%;table-layout:fixed">
@@ -1059,7 +1085,7 @@
                 <col style="width:148px">
               </colgroup>
               <thead><tr>
-                <th>题号</th><th>题干</th><th>题型</th><th>下架时间</th><th>剩余</th><th class="t-center">操作</th>
+                <th>题号</th><th>题干</th><th>题型</th><th>下架时间</th><th>保留</th><th class="t-center">操作</th>
               </tr></thead>
               <tbody>
               ${list.map((item, index) => `<tr data-recycle-detail="${index}" style="cursor:pointer">
@@ -1067,10 +1093,11 @@
                 <td><div class="bank-stem-scroll">${U.esc(item.stem || '')}</div></td>
                 <td>${U.esc(typeName[item.type] || item.type || '—')}</td>
                 <td class="fz-12" style="white-space:nowrap">${U.esc(item.deletedAt || '')}</td>
-                <td class="fz-12" style="white-space:nowrap">${item.daysLeft} 天</td>
+                <td class="fz-12" style="white-space:nowrap">${item.canPermanentlyDelete ? '无引用' : '历史引用'}</td>
                 <td class="t-center" style="white-space:nowrap">
                   <button class="btn btn--xs btn--ghost" type="button" data-view="${index}">查看</button>
                   <button class="btn btn--xs btn--outline" type="button" data-restore="${U.esc(item.qId)}">恢复</button>
+                  ${item.canPermanentlyDelete ? `<button class="btn btn--xs btn--ghost" data-purge="${U.esc(item.qId)}">永久删除</button>` : ''}
                 </td>
               </tr>`).join('')}
               </tbody></table></div>` : '<div class="t-dim fz-13" style="padding:28px">回收站是空的。从题库删除的题目会先放在这里。</div>'}
@@ -1082,6 +1109,14 @@
           openDetail(Number(row.dataset.recycleDetail));
         }));
         U.$$('[data-view]', box).forEach(button => button.addEventListener('click', () => openDetail(Number(button.dataset.view))));
+        U.$$('[data-purge]', box).forEach(button => button.addEventListener('click', async () => {
+          if (!confirm('永久删除这道无历史引用的题目？此操作不可恢复。')) return;
+          try {
+            await API.request('DELETE', '/question/' + encodeURIComponent(button.dataset.purge) + '/permanent');
+            Toast.ok('已永久删除');
+            this.renderRecycle();
+          } catch (err) { Toast.warn(err.message || '清理失败'); }
+        }));
         U.$$('[data-restore]', box).forEach(button => button.addEventListener('click', () => {
           API.question.restore({ qId: button.dataset.restore }).then(() => {
             Toast.ok('已恢复到题库');
@@ -1118,7 +1153,7 @@
               <span class="badge badge--outline">难度 ${U.stars(item.difficulty)}</span>
               <span class="badge badge--outline">${item.score || 0} 分</span>
               <span class="spacer"></span>
-              <span>剩余 ${item.daysLeft} 天</span>
+              <span>${item.canPermanentlyDelete ? '可明确清理' : '保留历史引用'}</span>
             </div>
             <div>
               <div class="fz-12 t-dim" style="margin-bottom:6px">考查知识点</div>
@@ -1137,7 +1172,7 @@
               <div class="fz-12 t-dim" style="margin-bottom:6px">解析</div>
               <div class="callout" style="white-space:pre-wrap">${U.esc(item.analysis || '暂无解析')}</div>
             </div>
-            <div class="fz-12 t-dim">下架时间 ${U.esc(item.deletedAt || '')}，将于 ${U.esc(item.purgeAt || '')} 永久删除</div>
+            <div class="fz-12 t-dim">下架时间 ${U.esc(item.deletedAt || '')}；${U.esc((item.retentionReasons || []).join('；') || '无历史引用，可永久清理')}</div>
           </div>`,
         footer: `<button class="btn" data-close>关闭</button><button class="btn btn--primary" type="button" id="recycleRestore">${icon('refresh')} 恢复到题库</button>`,
         onMount(ov, close) {

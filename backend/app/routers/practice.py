@@ -5,8 +5,8 @@ import json, re, uuid
 from datetime import datetime
 from fastapi import APIRouter, Depends, Query, Body
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
-from typing import Optional, List
+from pydantic import BaseModel, Field
+from typing import Optional, List, Literal
 
 from ..database import get_db
 from ..models.practice import PracticeSession, AnswerRecord
@@ -20,12 +20,14 @@ from ..dependencies import get_current_course_id
 from ..schemas.common import ok, fail, list_response
 from ..utils import loads, fmt_dt
 from ..services.catalog_helpers import question_kp_clause, question_kp_ids
+from ..services.exam_visibility import for_user as protected_for_user
 from ..services.blank_questions import (
     RECORD_ANSWER_LEN, clip, grade_submission, is_blank_type, student_view,
 )
-from sqlalchemy import func
+from sqlalchemy import func, exists
 
 router = APIRouter(prefix="/api/v1/practice", tags=["智能练习"])
+PRACTICE_MODES = ("weak", "order", "random", "wrong")
 
 
 def _student_question(q: Question) -> dict:
@@ -37,7 +39,8 @@ def _student_question(q: Question) -> dict:
         "difficulty": q.difficulty,
         "score": q.score,
         "stem": q.stem,
-        "options": view["options"],
+        "options": [{"key": option.get("key", ""), "text": option.get("text", "")}
+                    for option in view["options"] if isinstance(option, dict)],
         "blanks": view["blanks"],
         "kpPath": loads(q.kp_path) or [],
         "kpId": q.kp_id,
@@ -115,7 +118,7 @@ def _random_scope_kp_ids(db: Session, user_id: str, course_id: str) -> list[str]
     """
     from ..services.scoring import quiz_accuracy_by_kp
 
-    acc = quiz_accuracy_by_kp(db, user_id)
+    acc = quiz_accuracy_by_kp(db, user_id, course_id=course_id)
     course_kps = {r[0] for r in db.query(GraphNode.id).filter(
         GraphNode.graph_type == "knowledge",
         GraphNode.course_id == course_id,
@@ -136,22 +139,12 @@ def _figure_of(q: Question):
 
 
 # ===== 工具函数：从真实答题记录计算题目统计 =====
-def _calc_question_stats(db: Session, q_id: str, course_id: str = ""):
+def _calc_question_stats(db: Session, q_id: str, course_id: str):
     """基于 answer_records 返回班级正确率、平均用时、错误数、总答题数"""
-    filters = [AnswerRecord.q_id == q_id]
-    if course_id:
-        filters.append(AnswerRecord.course_id == course_id)
-    total, correct, avg_dur = db.query(
-        func.count(AnswerRecord.id),
-        func.sum(AnswerRecord.is_correct),
-        func.avg(AnswerRecord.duration_seconds),
-    ).filter(*filters).first()
-    total = total or 0
-    correct = correct or 0
-    class_rate = round(correct / total * 100, 1) if total else 0
-    avg_sec = round(avg_dur or 0, 1)
-    wrong = total - correct
-    return class_rate, avg_sec, wrong, total
+    from ..services.scoring import question_answer_stats
+    stats = question_answer_stats(db, course_id, [q_id]).get(q_id, {})
+    total, correct = stats.get("answered", 0), stats.get("correct", 0)
+    return stats.get("accuracy"), stats.get("avgSeconds", 0), total - correct, total
 
 
 def _mastery_delta(correct: bool, difficulty: int, score: int) -> float:
@@ -164,18 +157,18 @@ def _mastery_delta(correct: bool, difficulty: int, score: int) -> float:
 
 # ===== 请求体 =====
 class CreateSessionReq(BaseModel):
-    mode: str = "weak"
+    mode: Literal["weak", "order", "random", "wrong"] = "weak"
     kpIds: Optional[List[str]] = None
     qIds: Optional[List[str]] = None
-    count: int = 10
-    difficulty: Optional[int] = None
+    count: int = Field(default=10, ge=1, le=200)
+    difficulty: Optional[int] = Field(default=None, ge=1, le=5)
 
 
 class SubmitAnswerReq(BaseModel):
-    sessionId: str
-    qId: str
-    answer: str
-    durationSeconds: int = 60
+    sessionId: str = Field(min_length=1, max_length=32)
+    qId: str = Field(min_length=1, max_length=32)
+    answer: str = Field(min_length=1, max_length=10000)
+    durationSeconds: int = Field(default=60, ge=0, le=86400)
 
 
 # ===== 练习模式（推荐 count 动态计算） =====
@@ -187,21 +180,24 @@ def practice_modes(
     user=Depends(get_current_user),
     course_id: str = Depends(get_current_course_id),
 ):
+    protected = protected_for_user(db, user, course_id)
     # 题库总题数
     total_qs = db.query(Question).filter(
         Question.course_id == course_id,
         Question.status == "published",
+        Question.q_id.notin_(protected),
     ).count()
     # 当前用户错题数（答题记录中 is_correct=0）
     wrong_count = db.query(AnswerRecord).filter(
         AnswerRecord.user_id == user.user_id,
         AnswerRecord.course_id == course_id,
         AnswerRecord.is_correct == 0,
+        AnswerRecord.q_id.notin_(protected),
     ).count()
 
     base = [
         {"key": "weak", "name": "薄弱点强化", "desc": "系统按掌握率自动组卷，命中薄弱知识点", "icon": "target", "recommend": True},
-        {"key": "order", "name": "顺序练习", "desc": "按章节与知识点前后置顺序逐题推进", "icon": "list"},
+        {"key": "order", "name": "顺序练习", "desc": "按课程章节、知识点与题号稳定取题", "icon": "list"},
         {"key": "random", "name": "随机练习", "desc": "只在「学过且做错过」的知识点里随机抽题", "icon": "shuffle"},
         {"key": "wrong", "name": "错题重练", "desc": "重做历史错题，验证是否真正掌握", "icon": "refresh"},
     ]
@@ -213,6 +209,7 @@ def practice_modes(
             Question.course_id == course_id,
             Question.status == "published",
             question_kp_clause(Question, random_scope),
+            Question.q_id.notin_(protected),
         ).scalar() or 0
     for m in base:
         key = m["key"]
@@ -241,6 +238,7 @@ def practice_kp_pool(
     qs = db.query(Question).filter(
         Question.course_id == course_id,
         Question.status == "published",
+        Question.q_id.notin_(protected_for_user(db, user, course_id)),
     ).all()
     counts: dict = {}
     for q in qs:
@@ -257,10 +255,13 @@ def create_session(
     course_id: str = Depends(get_current_course_id),
 ):
     """创建练习会话（组卷）"""
+    from ..services.write_reservation import reserve_write
+    reserve_write(db)
     target_kps: list[str] = []
     q = db.query(Question).filter(
         Question.course_id == course_id,
         Question.status == "published",
+        Question.q_id.notin_(protected_for_user(db, user, course_id)),
     )
     if req.qIds:
         # 重做指定题目（错题本“重做本题”）
@@ -316,11 +317,14 @@ def create_session(
     import random
     all_qs = q.all()
     count = min(req.count, len(all_qs))
-    if target_kps:
+    if req.mode == "order":
+        from ..services.practice_order import curriculum_order
+        picked = curriculum_order(db, course_id, all_qs, target_kps)[:count]
+    elif target_kps:
         # 指定了知识点：按「最薄弱 → 做错过的题 → 难度升序 → 同档随机」取前 count 题
         picked = _order_pool(db, user.user_id, course_id, all_qs, target_kps)[:count]
     else:
-        # 未指定知识点（顺序/随机/错题重练等）：保持随机抽样
+        # 其余模式维持既有随机抽样策略
         picked = random.sample(all_qs, count) if all_qs else []
 
     # 同一模式只保留一个进行中「存档」：新开练习时，把旧的 running 会话标记为 abandoned
@@ -356,7 +360,7 @@ def create_session(
 
 @router.get("/sessions/current")
 def current_session(
-    mode: str = Query("order"),
+    mode: Literal["weak", "order", "random", "wrong"] = Query("order"),
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
     course_id: str = Depends(get_current_course_id),
@@ -379,6 +383,7 @@ def current_session(
     rows = {q.q_id: q for q in db.query(Question).filter(
         Question.course_id == course_id,
         Question.q_id.in_(q_ids),
+        Question.q_id.notin_(protected_for_user(db, user, course_id)),
     ).all()}
     answered = {r.q_id: r for r in db.query(AnswerRecord).filter(
         AnswerRecord.session_id == session.session_id,
@@ -421,12 +426,16 @@ def get_session_questions(
     ).first()
     if not session:
         return fail("会话不存在", 404)
+    if session.mode not in PRACTICE_MODES:
+        return fail("请使用该测验专用的取题入口", 403)
     q_ids = [x.get("qId") for x in (loads(session.questions_snapshot) or []) if isinstance(x, dict) and x.get("qId")]
     rows = db.query(Question).filter(
         Question.course_id == course_id,
         Question.q_id.in_(q_ids),
+        Question.q_id.notin_(protected_for_user(db, user, course_id)),
     ).all()
-    items = [_student_question(q) for q in rows]
+    by_id = {q.q_id: q for q in rows}
+    items = [_student_question(by_id[qid]) for qid in q_ids if qid in by_id]
     return ok(items)
 
 
@@ -438,13 +447,6 @@ def submit_answer(
     course_id: str = Depends(get_current_course_id),
 ):
     """提交单题作答 —— 即时判分 + 解析"""
-    question = db.query(Question).filter(
-        Question.q_id == req.qId,
-        Question.course_id == course_id,
-    ).first()
-    if not question:
-        return fail("题目不存在", 404)
-
     # 越权校验：作答必须属于当前登录用户的练习会话
     session = db.query(PracticeSession).filter(
         PracticeSession.session_id == req.sessionId,
@@ -454,6 +456,19 @@ def submit_answer(
         return fail("练习会话不存在", 404)
     if session.user_id != user.user_id:
         return fail("无权操作他人练习会话", 403)
+    if session.mode not in PRACTICE_MODES:
+        return fail("请使用该测验专用的作答入口", 403)
+    snapshot_ids = {item.get("qId") for item in (loads(session.questions_snapshot) or [])
+                    if isinstance(item, dict) and item.get("qId")}
+    if req.qId not in snapshot_ids:
+        return fail("题目不属于本次练习", 400)
+    if req.qId in protected_for_user(db, user, course_id):
+        return fail("该题暂不开放普通练习，请使用试卷测验入口", 403)
+    question = db.query(Question).filter(
+        Question.q_id == req.qId, Question.course_id == course_id,
+    ).first()
+    if not question:
+        return fail("题目不存在", 404)
 
     blank_results = None
     if is_blank_type(question.type):
@@ -472,34 +487,73 @@ def submit_answer(
         stored_mine = req.answer
         stored_right = question.answer
 
+    def previous_submission():
+        return db.query(AnswerRecord).filter(
+            AnswerRecord.session_id == req.sessionId, AnswerRecord.user_id == user.user_id,
+            AnswerRecord.course_id == course_id, AnswerRecord.q_id == req.qId,
+        ).order_by(AnswerRecord.id.desc()).first()
+
+    record = previous_submission()
+    if record and (record.my_answer != stored_mine or bool(record.is_correct) != bool(correct)):
+        return fail("该题已提交，不能修改已接受的答案", 409)
+    if not record and session.status != "running":
+        return fail("练习已结束或已放弃，不能继续提交", 409)
+
+    if record is None:
+        # One atomic conditional UPDATE serializes submissions with each other and finish.
+        # The NOT EXISTS predicate is evaluated after acquiring SQLite's write lock;
+        # the answer insert is committed in the same transaction. No schema change needed.
+        already_submitted = exists().where(
+            AnswerRecord.session_id == req.sessionId,
+            AnswerRecord.user_id == user.user_id,
+            AnswerRecord.course_id == course_id,
+            AnswerRecord.q_id == req.qId,
+        )
+        accepted = db.query(PracticeSession).filter(
+            PracticeSession.session_id == req.sessionId,
+            PracticeSession.user_id == user.user_id,
+            PracticeSession.course_id == course_id,
+            PracticeSession.mode.in_(PRACTICE_MODES),
+            PracticeSession.status == "running",
+            ~already_submitted,
+        ).update({
+            PracticeSession.correct: func.coalesce(PracticeSession.correct, 0) + int(correct),
+            PracticeSession.wrong: func.coalesce(PracticeSession.wrong, 0) + int(not correct),
+        }, synchronize_session=False)
+        if accepted != 1:
+            db.rollback()
+            record = previous_submission()
+            if record is None:
+                return fail("练习状态已更新，不能继续提交", 409)
+            if record.my_answer != stored_mine or bool(record.is_correct) != bool(correct):
+                return fail("该题已提交，不能修改已接受的答案", 409)
+
     # 保存答题记录
     # ⚠️ course_id 必须显式写入：模型里的默认值是早期演示课 "C2026DS001"，
     # 而真实库里只有学生实际加入的课程，靠默认值会直接外键约束失败（提交答案整体 500）。
-    record = AnswerRecord(
-        session_id=req.sessionId,
-        user_id=user.user_id,
-        course_id=session.course_id or question.course_id or course_id,
-        q_id=req.qId,
-        kp_id=question.kp_id,
-        my_answer=stored_mine,
-        correct_answer=stored_right,
-        is_correct=1 if correct else 0,
-        duration_seconds=req.durationSeconds,
-        error_type="" if correct else question.error_type,
-    )
-    db.add(record)
-    # 更新会话 correct/wrong
-    if correct:
-        session.correct = (session.correct or 0) + 1
-    else:
-        session.wrong = (session.wrong or 0) + 1
-    db.commit()
+    is_new = record is None
+    if is_new:
+        record = AnswerRecord(
+            session_id=req.sessionId,
+            user_id=user.user_id,
+            course_id=course_id,
+            q_id=req.qId,
+            kp_id=question.kp_id,
+            my_answer=stored_mine,
+            correct_answer=stored_right,
+            is_correct=1 if correct else 0,
+            duration_seconds=req.durationSeconds,
+            error_type="" if correct else question.error_type,
+        )
+        db.add(record)
+        db.commit()
 
     # 每次产生新的真实作答后立即重算该生预警，教师端刷新即可看到最新红/黄状态；
     # 检测失败不影响本次答题结果的正常返回。
     try:
         from ..services.alert_detector import detect_alerts
-        detect_alerts(db, [user])
+        if is_new:
+            detect_alerts(db, [user])
     except Exception as e:
         db.rollback()   # 检测失败必须回滚，否则会话毒化导致后续判分/统计查询 500
         print(f"[alert-detect] 作答后刷新跳过（{e}）")
@@ -541,17 +595,43 @@ def finish_session(
     # 越权校验：只能结束本人练习会话
     if session.user_id != user.user_id:
         return fail("无权操作他人练习会话", 403)
-    session.status = "finished"
-    session.finished_at = datetime.utcnow()
-    if session.total > 0:
-        session.accuracy = round(session.correct / session.total * 100, 1)
+    if session.mode not in PRACTICE_MODES:
+        return fail("请使用该测验专用的交卷入口", 403)
+    if session.status not in ("running", "finished"):
+        return fail("练习已放弃，不能结算", 409)
+    protected = protected_for_user(db, user, course_id)
+    db.query(PracticeSession).filter(
+        PracticeSession.session_id == session_id,
+        PracticeSession.user_id == user.user_id,
+        PracticeSession.course_id == course_id,
+        PracticeSession.mode.in_(PRACTICE_MODES),
+        PracticeSession.status == "running",
+    ).update({PracticeSession.status: "finished", PracticeSession.finished_at: datetime.utcnow()},
+             synchronize_session=False)
+    db.refresh(session)
+    if session.status != "finished":
+        db.rollback()
+        return fail("练习状态已更新，不能结算", 409)
+    snapshot_ids = {item.get("qId") for item in (loads(session.questions_snapshot) or [])
+                    if isinstance(item, dict) and item.get("qId")}
 
     # 答题记录
     records = db.query(AnswerRecord).filter(
         AnswerRecord.session_id == session_id,
         AnswerRecord.user_id == user.user_id,
         AnswerRecord.course_id == course_id,
-    ).all()
+        AnswerRecord.q_id.in_(snapshot_ids),
+        AnswerRecord.q_id.notin_(protected),
+    ).order_by(AnswerRecord.id.desc()).all()
+    # Keep legacy duplicates in storage; the report counts one accepted result per question.
+    latest = {}
+    for record in records:
+        latest.setdefault(record.q_id, record)
+    records = list(latest.values())
+    session.total = len(snapshot_ids - protected)
+    session.correct = sum(bool(record.is_correct) for record in records)
+    session.wrong = len(records) - session.correct
+    session.accuracy = round(session.correct / session.total * 100, 1) if session.total else 0
 
     # 错题知识点分布（题库无「错误类型」字段，改用真实数据：错题按 kp_id 汇总）
     wrong_by_kp = {}
@@ -612,12 +692,10 @@ def finish_session(
 
     # 班级正确率：按本次练习涉及题目的真实 answer_records 计算
     q_ids = [r.q_id for r in records]
-    qid_total = db.query(func.count(AnswerRecord.id), func.sum(AnswerRecord.is_correct)).filter(
-        AnswerRecord.course_id == course_id,
-        AnswerRecord.q_id.in_(q_ids)
-    ).first()
-    total_ans, correct_ans = qid_total or (0, 0)
-    class_acc = round((correct_ans or 0) / (total_ans or 1) * 100, 1)
+    from ..services.scoring import class_accuracy
+    from ..services.kp_stats import course_student_ids
+    class_result = class_accuracy(db, course_id, course_student_ids(db, course_id), q_ids)
+    class_acc = class_result["accuracy"]
 
     # 得分变化：按每题分值累加（答对+score，答错0）
     q_score_map = {q.q_id: q.score for q in db.query(Question).filter(
@@ -653,6 +731,8 @@ def finish_session(
         "durationSeconds": duration_seconds,
         "avgSeconds": avg_seconds,
         "classAccuracy": class_acc,
+        "classAccuracyStudents": class_result["answeredStudents"],
+        "classAccuracyBasis": class_result["basis"] + "；题目范围为本次练习已作答题",
         "scoreGain": round(score_gain, 1),
         "kpChanges": kp_changes,
         "wrongByKp": wrong_by_kp_list,
@@ -683,6 +763,7 @@ def wrong_book(
         AnswerRecord.user_id == user.user_id,
         AnswerRecord.course_id == course_id,
         AnswerRecord.is_correct == 0,
+        AnswerRecord.q_id.notin_(protected_for_user(db, user, course_id)),
     ).order_by(AnswerRecord.created_at.desc()).all()
 
     # 按题目聚合；records 已按时间倒序，首条即最近一次作答
@@ -779,6 +860,7 @@ def wrong_detail(
     q = db.query(Question).filter(
         Question.q_id == q_id,
         Question.course_id == course_id,
+        Question.q_id.notin_(protected_for_user(db, user, course_id)),
     ).first()
     if not q:
         return fail("错题不存在或已移除", 404)

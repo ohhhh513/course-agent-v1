@@ -33,12 +33,12 @@
 
   function _startTodayDurationTimer() {
     _stopTodayDurationTimer();
-    _todayDurationTimer = setInterval(() => {
+    _todayDurationTimer = setInterval(RequestScope.guard(Router.current, () => {
       if (!U.$('#todayStudyDuration')) { _stopTodayDurationTimer(); return; }
       API.student.studyDuration()
-        .then(r => _paintTodayDuration(r.todaySeconds, r))
-        .catch(() => {});
-    }, 30000);
+        .then(RequestScope.guard(Router.current, r => _paintTodayDuration(r.todaySeconds, r)))
+        .catch(RequestScope.guard(Router.current, () => {}));
+    }), 30000);
   }
 
   function renderDashboard() {
@@ -49,7 +49,7 @@
       return;
     }
     el.innerHTML = U.skeleton(400);
-    API.student.dashboard().then(d => {
+    API.student.dashboard().then(RequestScope.guard(Router.current, d => {
       const o = d.overview, m = d.coreMetrics;
       const userName = d.userName || '同学';
       const currentNodeName = (o.currentNode && o.currentNode.name) ? o.currentNode.name : '未开始';
@@ -159,8 +159,10 @@
         <div class="hero__feed" id="frontierFeed">
           <div class="frontier-feed__head">
             <b>更多资源分享</b>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn--xs btn--outline" id="frontierHistoryBtn">历史分享记录</button>
           </div>
-          <div class="frontier-feed__list" id="frontierFeedList" role="region" aria-label="更多资源分享，可左右滚动" tabindex="0">
+          <div class="frontier-feed__list" id="frontierFeedList" role="region" aria-label="更多资源分享，两列排列，可上下滚动" tabindex="0">
             <p class="fz-12 t-dim">正在加载…</p>
           </div>
         </div>
@@ -250,13 +252,13 @@
       _bindActivityRange(el, Array.isArray(d.recentActivities) ? d.recentActivities : []);
 
       // 交互绑定
-      U.$$('[data-goto]', el).forEach(b => b.addEventListener('click', () => Router.go(b.dataset.goto)));
+      U.$$('[data-goto]', el).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => Router.go(b.dataset.goto))));
       _loadFrontierFeed();
-      U.$$('[data-practice-kp]', el).forEach(b => b.addEventListener('click', () => {
+      U.$$('[data-practice-kp]', el).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
         Router.go('practice');
         Toast.info('已定位薄弱知识点', '可直接开始靶向强化练习');
-      }));
-      U.$$('.todo', el).forEach(t => t.addEventListener('click', () => {
+      })));
+      U.$$('.todo', el).forEach(t => t.addEventListener('click', RequestScope.guard(Router.current, () => {
         // 「继续练习」待办：带上会话 id + 模式 → 进入练习页后自动打开对应存档
         if (t.dataset.session && typeof Practice !== 'undefined') {
           Practice._pendingResume = { sessionId: t.dataset.session, mode: t.dataset.mode || 'order' };
@@ -270,38 +272,99 @@
           return;
         }
         if (t.dataset.target) Router.go(t.dataset.target);
-      }));
-    });
+      })));
+    }));
   }
 
 // update：视图已 mount 过时再次进入也要刷新 —— 驾驶舱指标（尤其今日累计学习时长）
 // 必须反映最新数据，不能停留在首次进入的快照上。
 Router.register('dashboard', { title: '学习驾驶舱', mount: renderDashboard, update: renderDashboard });
 
+function _shareFeedButton(item, className) {
+  return `<button type="button" class="${className} ${item.read ? 'is-read' : ''}" title="${U.esc(item.title)}" data-share-id="${U.esc(item.shareId)}" data-url="${U.esc(item.url)}" data-source="${U.esc(item.source || '')}">
+        <b>${U.esc(item.title)}</b>
+        <span>${U.esc(item.source || '教师推荐')}</span>
+        ${item.publishedOn ? `<span class="frontier-feed__date">${U.esc(item.publishedOn)}</span>` : ''}
+      </button>`;
+}
+
+function _bindShareOpen(root) {
+  U.$$('[data-share-id]', root).forEach(btn => btn.addEventListener('click', RequestScope.guard(Router.current, () => {
+    let url;
+    try {
+      url = new URL(btn.dataset.url);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid link');
+    } catch (_) {
+      Toast.warn('链接不可用', '请联系导师核对分享地址');
+      return;
+    }
+    const id = btn.dataset.shareId;
+    const markRead = () => {
+      if (id) API.student.readShare(id).then(RequestScope.guard(Router.current, () => btn.classList.add('is-read'))).catch(RequestScope.guard(Router.current, () => {}));
+    };
+    if (url.origin === window.location.origin) {
+      window.open(url.href, '_blank', 'noopener,noreferrer');
+      markRead();
+      return;
+    }
+    const current = RequestScope.capture(Router.current);
+    const source = btn.dataset.source || url.hostname;
+    Modal.open({
+      title: '站外链接提示',
+      body: `<div class="stack" style="gap:14px">
+        <p>即将前往站外「${U.esc(source)}」网页，确认跳转？</p>
+        <div class="callout" style="display:block">
+          <b>${U.esc(btn.title || '导师推荐的网页')}</b>
+          <div class="fz-13" style="margin-top:8px;word-break:break-all">目标域名：${U.esc(url.host)}</div>
+          <div class="fz-12 t-dim" style="margin-top:6px;word-break:break-all">${U.esc(url.href)}</div>
+        </div>
+        <p class="fz-12 t-dim">您将离开本平台。目标网站由第三方独立运营，其内容、服务及隐私政策以第三方页面为准。请自行甄别信息，谨慎提供个人信息。</p>
+      </div>`,
+      footer: `<button class="btn" type="button" data-close>取消</button><a class="btn btn--primary" data-share-confirm href="${U.esc(url.href)}" target="_blank" rel="noopener noreferrer">确认前往</a>`,
+      onMount(overlay, close) {
+        let followed = false;
+        U.$('[data-share-confirm]', overlay).addEventListener('click', event => {
+          if (!current() || followed) { event.preventDefault(); return; }
+          followed = true;
+          markRead();
+          // Let the native link open its tab during this click before removing it.
+          setTimeout(close, 0);
+        });
+      },
+    });
+  })));
+}
+
+function _openShareHistory(list) {
+  const body = list.length
+    ? `<div class="share-history">${list.map(item => _shareFeedButton(item, 'share-history__item')).join('')}</div>`
+    : '<p class="t-dim">还没有更早的分享。</p>';
+  Modal.open({
+    title: '历史分享记录',
+    body,
+    footer: null,
+    onMount: root => _bindShareOpen(root),
+  });
+}
+
 function _loadFrontierFeed() {
   const box = U.$('#frontierFeedList');
+  const historyBtn = U.$('#frontierHistoryBtn');
   if (!box) return;
-  API.student.shares().then(d => {
+  API.student.shares().then(RequestScope.guard(Router.current, d => {
     const list = Array.isArray(d.list) ? d.list : [];
+    const history = Array.isArray(d.history) ? d.history : [];
+    if (historyBtn) historyBtn.onclick = () => _openShareHistory(history);
     if (!list.length) {
       box.innerHTML = '<p class="fz-12 t-dim">还没有新的资源。</p>';
       return;
     }
-    box.innerHTML = list.map(item => `
-      <button type="button" class="frontier-feed__item ${item.read ? 'is-read' : ''}" title="${U.esc(item.title)}" data-share-id="${U.esc(item.shareId)}" data-url="${U.esc(item.url)}">
-        <b>${U.esc(item.title)}</b>
-        <span>${U.esc(item.source || '教师推荐')}</span>
-        ${item.publishedOn ? `<span class="frontier-feed__date">${U.esc(item.publishedOn)}</span>` : ''}
-      </button>`).join('');
-    U.$$('[data-share-id]', box).forEach(btn => btn.addEventListener('click', () => {
-      const url = btn.dataset.url;
-      const id = btn.dataset.shareId;
-      if (url) window.open(url, '_blank', 'noopener');
-      if (id) API.student.readShare(id).then(() => btn.classList.add('is-read')).catch(() => {});
-    }));
-  }).catch(() => {
+    box.innerHTML = list.map(item => _shareFeedButton(item, 'frontier-feed__item')).join('');
+    _bindShareOpen(box);
+  })).catch(RequestScope.guard(Router.current, () => {
     box.innerHTML = '<p class="fz-12 t-dim">暂时无法加载分享。</p>';
-  });
+    if (historyBtn) historyBtn.onclick = () => Toast.err('暂时无法加载分享');
+  }));
 }
 
 function _parseActivityTime(raw) {
@@ -392,20 +455,20 @@ function _bindActivityRange(root, list) {
     });
   };
 
-  btn.addEventListener('click', e => {
+  btn.addEventListener('click', RequestScope.guard(Router.current, e => {
     e.stopPropagation();
     const open = wrap.classList.toggle('is-open');
     menu.hidden = !open;
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-  });
-  menu.addEventListener('click', e => {
+  }));
+  menu.addEventListener('click', RequestScope.guard(Router.current, e => {
     const opt = e.target.closest('[data-range]');
     if (!opt) return;
     range = opt.dataset.range;
     value.textContent = opt.dataset.label;
     close();
     paint();
-  });
+  }));
   if (window._tlRangeDocClose) document.removeEventListener('click', window._tlRangeDocClose);
   window._tlRangeDocClose = e => { if (!wrap.contains(e.target)) close(); };
   document.addEventListener('click', window._tlRangeDocClose);

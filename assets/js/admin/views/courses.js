@@ -8,10 +8,16 @@
 const AdminCourses = {
   rows: [],
 
+  focus: null,
   filtered() {
+    let rows = AdminCourses.rows;
+    if (this.focus && this.focus.ids) {
+      const ids = new Set(this.focus.ids);
+      rows = rows.filter(c => ids.has(c.courseId));
+    }
     const key = (U.$('#fCourse').value || '').trim().toLowerCase();
-    if (!key) return AdminCourses.rows;
-    return AdminCourses.rows.filter(c =>
+    if (!key) return rows;
+    return rows.filter(c =>
       [c.name, c.code, c.classNo, c.term, c.teacher, c.ownerUsername, c.courseId, c.inviteCode]
         .some(v => String(v || '').toLowerCase().indexOf(key) >= 0));
   },
@@ -26,7 +32,29 @@ const AdminCourses = {
     });
   },
 
+  paintFocus() {
+    let note = U.$('#adminCourseFocus');
+    const head = document.querySelector('#view-courses .card__head');
+    if (!this.focus) {
+      if (note) note.remove();
+      return;
+    }
+    if (!note && head) {
+      note = document.createElement('div');
+      note.id = 'adminCourseFocus';
+      note.className = 'callout';
+      note.style.margin = '0 16px 12px';
+      head.insertAdjacentElement('afterend', note);
+    }
+    if (!note) return;
+    note.innerHTML = `<div><b>${U.esc(this.focus.label || '已筛选')}</b><span class="fz-12 t-dim" style="margin-left:8px">${(this.focus.ids || []).length} 门</span></div><button class="btn btn--sm" type="button" id="adminCourseFocusClear">显示全部</button>`;
+    U.$('#adminCourseFocusClear').addEventListener('click', () => {
+      this.focus = null;
+      this.render();
+    });
+  },
   render() {
+    this.paintFocus();
     const list = AdminCourses.filtered();
     const tb = U.$('#courseTable tbody');
     if (!list.length) {
@@ -606,7 +634,7 @@ Router.register('courses', {
     let timer;
     U.$('#fCourse').addEventListener('input', () => {
       clearTimeout(timer);
-      timer = setTimeout(() => AdminCourses.render(), 200);
+      timer = setTimeout(() => { AdminCourses.focus = null; AdminCourses.render(); }, 200);
     });
     U.$('#courseTable').addEventListener('click', (e) => {
       const copy = e.target.closest('[data-copy]');

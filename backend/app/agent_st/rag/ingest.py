@@ -14,6 +14,31 @@ BANK_SOURCE_TYPES = ["question_stem", "question_analysis"]
 QUESTION_BANK_SOURCE_KEY = "__questions__"
 
 
+def _publish(store, records, course_id, *, source_id=None, source_types=None):
+    """Recheck the source under a short main-DB write reservation before publication.
+
+    Embedding happens before this lock. A delayed older worker cannot replace a
+    newer generation, including when the bank became empty and was populated again.
+    """
+    from app.agent_st import persistence
+    from app.services.rag_sync import revision
+    with persistence.SessionLocal() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if source_types:
+            rows = db.query(persistence.Question).filter(persistence.Question.course_id == course_id,
+                                                          persistence.Question.status == "published").all()
+            expected = {row.q_id: revision(row) for row in rows}
+            supplied = {record.q_id: record.extra.get("revision") for record in records}
+            if expected != supplied:
+                raise ValueError("题库在索引期间发生变化，请重试")
+        elif source_id and source_id.split("/", 1)[0].startswith("R"):
+            row = db.query(persistence.Resource).filter(persistence.Resource.course_id == course_id,
+                persistence.Resource.res_id == source_id.split("/", 1)[0]).first()
+            if row is None or any(record.extra.get("revision") != revision(row) for record in records):
+                raise ValueError("资源在索引期间发生变化，请重试")
+        return store.replace_records(records, course_id=course_id, source_id=source_id, source_types=source_types)
+
+
 def units_to_records(
     units: list[ParsedUnit],
     source_name: str,
@@ -75,6 +100,7 @@ def ingest_path(
     source_key: str | None = None,
     chapter_id: str = "",
     kp_ids: list[str] | None = None,
+    source_revision: str | None = None,
 ) -> dict:
     """把一个**资源文件**切片入某门课的库。
 
@@ -93,13 +119,23 @@ def ingest_path(
     )
     if not records:
         return {"ok": False, "error": "未产生切片", "path": str(path), "course_id": course_id}
+    from app.services.rag_sync import revision
+    from app.agent_st import persistence
+    if key.split("/", 1)[0].startswith("R"):
+        with persistence.SessionLocal() as db:
+            resource = db.query(persistence.Resource).filter(persistence.Resource.course_id == course_id,
+                persistence.Resource.res_id == key.split("/", 1)[0]).first()
+            if resource:
+                for record in records:
+                    record.extra["revision"] = source_revision or revision(resource)
+    else:
+        for record in records:
+            record.extra["unmanaged"] = True
     vectors = embed_texts([r.text for r in records])
     for rec, vec in zip(records, vectors):
         rec.embedding = vec
     store = store or ChunkStore()
-    if replace_source:
-        store.delete_source(key, course_id=course_id)
-    n = store.upsert_many(records)
+    n = _publish(store, records, course_id, source_id=key) if replace_source else store.upsert_many(records)
     types = sorted({r.source_type for r in records})
     return {
         "ok": True,
@@ -156,6 +192,7 @@ def ingest_question_bank(course_id: str, store: ChunkStore | None = None) -> dic
     """
     from app.agent_st import persistence
     from app.agent_st.rag import structure
+    from app.services.rag_sync import revision
 
     if not course_id:
         raise ValueError("ingest_question_bank 必须指定 course_id")
@@ -181,6 +218,7 @@ def ingest_question_bank(course_id: str, store: ChunkStore | None = None) -> dic
                 # 多 KP：kp_id 是主 KP，kp_ids 是完整列表（切片要把两者都带上，
                 # 否则挂多 KP 的题在按非主 KP 检索时会漏）
                 "kp_ids": banks.kp_ids_of_row(r),
+                "revision": revision(r),
             }
             for r in rows
         ]
@@ -188,8 +226,9 @@ def ingest_question_bank(course_id: str, store: ChunkStore | None = None) -> dic
         db.close()
 
     if not questions:
+        _publish(store or ChunkStore(), [], course_id, source_types=BANK_SOURCE_TYPES)
         return {"ok": True, "course_id": course_id, "questions": 0, "chunks": 0,
-                "note": "该课程 questions 表无已发布题目，未产生切片"}
+                "note": "该课程无已发布题目，已清除旧题库切片"}
 
     kp_names = {kp["id"]: kp["name"] for kp in structure.list_kps(course_id)}
     records: list[ChunkRecord] = []
@@ -198,23 +237,23 @@ def ingest_question_bank(course_id: str, store: ChunkStore | None = None) -> dic
             q["stem"], _options_text(q["options"]), q["analysis"],
             q["chapter"], kp_names.get(q["kp_id"], ""),
         )
-        records.extend(
-            units_to_records(
+        q_records = units_to_records(
                 units, QUESTION_BANK_SOURCE_KEY, course_id=course_id,
                 source_key=QUESTION_BANK_SOURCE_KEY,
                 chapter_id=q["chapter_id"],
                 kp_ids=q["kp_ids"] or None,
                 q_id=q["q_id"],
             )
-        )
+        for record in q_records:
+            record.extra["revision"] = q["revision"]
+        records.extend(q_records)
 
     vectors = embed_texts([r.text for r in records])
     for rec, vec in zip(records, vectors):
         rec.embedding = vec
 
     store = store or ChunkStore()
-    store.delete_source_types(BANK_SOURCE_TYPES, course_id=course_id)
-    n = store.upsert_many(records)
+    n = _publish(store, records, course_id, source_types=BANK_SOURCE_TYPES)
     return {
         "ok": True,
         "course_id": course_id,

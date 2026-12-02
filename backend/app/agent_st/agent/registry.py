@@ -88,7 +88,7 @@ def tool_ok(result) -> bool:
     if isinstance(result, dict):
         if result.get("error"):
             return False
-        if result.get("pending"):
+        if result.get("pending") or result.get("needsChoice") or result.get("cancelled"):
             return False
         if result.get("ok") is False:
             return False

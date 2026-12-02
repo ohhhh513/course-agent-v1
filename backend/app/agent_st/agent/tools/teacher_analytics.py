@@ -67,20 +67,9 @@ def _student_names(db, uids: list[str]) -> dict:
     return {uid: (name or uid, no or "") for uid, name, no in rows}
 
 
-def _overall_accuracy(acc_map: dict) -> float | None:
-    """把「每知识点 (正确率%, 不同题数)」汇总成该生的整体答题正确率（按题数加权）。
-
-    权重用「不同题数」而不是知识点个数：题做得多的知识点更能代表该生的真实水平。
-    """
-    total = sum(hits for _rate, hits in acc_map.values())
-    if not total:
-        return None
-    return round(sum(rate * hits for rate, hits in acc_map.values()) / total, 1)
-
-
 _ACCURACY_BASIS = (
     "正确率口径与预警/学情页一致：每道题只取最近一次作答，主知识点权重 1.0、"
-    "标签命中的其它知识点权重 0.3；此处按题数加权汇总为个人整体正确率。"
+    "标签命中的其它知识点权重 0.3；个人整体正确率每题计一次，班级平均只含有作答的学生。"
 )
 
 
@@ -128,7 +117,7 @@ def _kp_brief(db, course_id: str, kp_id: str, uids: list[str]) -> dict:
 
     rates = []
     for uid in uids:
-        hit = quiz_accuracy_by_kp(db, uid).get(kp_id)
+        hit = quiz_accuracy_by_kp(db, uid, course_id=course_id).get(kp_id)
         if hit:
             rates.append(hit[0])
     avg = round(sum(rates) / len(rates), 1) if rates else None
@@ -177,17 +166,16 @@ def class_overview(ctx: ToolContext):
         since = datetime.utcnow() - timedelta(days=_ACTIVE_DAYS)
         active = db.query(func.count(func.distinct(persistence.AnswerRecord.user_id))).filter(
             persistence.AnswerRecord.user_id.in_(uids),
+            persistence.AnswerRecord.course_id == course_id,
             persistence.AnswerRecord.created_at >= since,
         ).scalar() or 0
         last_answer = db.query(func.max(persistence.AnswerRecord.created_at)).filter(
             persistence.AnswerRecord.user_id.in_(uids),
+            persistence.AnswerRecord.course_id == course_id,
         ).scalar()
 
-        accs: list[float] = []
-        for uid in uids:
-            one = _overall_accuracy(quiz_accuracy_by_kp(db, uid))
-            if one is not None:
-                accs.append(one)
+        from app.services.scoring import class_accuracy
+        class_stats = class_accuracy(db, course_id, uids)
 
         alert_rows = db.query(
             persistence.Alert.level, func.count(persistence.Alert.alert_id),
@@ -210,8 +198,8 @@ def class_overview(ctx: ToolContext):
             "activeBasis": f"近 {_ACTIVE_DAYS} 天内有练习作答记录的学生数；"
                            "若某段时间没人练习，这里会是 0 —— 这是真实情况，不要编数字",
             "lastAnswerAt": fmt_dt(last_answer) if last_answer else "",
-            "avgQuizAccuracy": round(sum(accs) / len(accs), 1) if accs else None,
-            "studentsWithRecords": len(accs),
+            "avgQuizAccuracy": class_stats["accuracy"],
+            "studentsWithRecords": class_stats["answeredStudents"],
             "accuracyBasis": _ACCURACY_BASIS + "「班级平均」只统计有作答记录的学生，未练习的不计入分母。",
             "alerts": {
                 "red": by_level.get("red", 0),
@@ -274,7 +262,7 @@ def class_alerts(ctx: ToolContext, level: str = "all", limit: int = 20):
 
         def _rate(uid: str, kp_id: str):
             if uid not in acc_cache:
-                acc_cache[uid] = quiz_accuracy_by_kp(db, uid)
+                acc_cache[uid] = quiz_accuracy_by_kp(db, uid, course_id=course_id)
             hit = acc_cache[uid].get(kp_id)
             return round(hit[0], 1) if hit else None
 
@@ -359,6 +347,8 @@ def student_profile(ctx: ToolContext, student_id: str = "", limit: int = 5, days
         recent_days = _clamp(days, 1, 30, 7)
 
         acc = quiz_accuracy_by_kp(db, sid, course_id=course_id)
+        from app.services.scoring import overall_accuracy
+        overall = overall_accuracy(db, sid, course_id)
         weak = [
             {"kpId": kp, "rate": round(rate, 1), "questions": hits}
             for kp, (rate, hits) in acc.items()
@@ -429,9 +419,9 @@ def student_profile(ctx: ToolContext, student_id: str = "", limit: int = 5, days
         return {
             "courseId": course_id,
             "studentId": sid, "name": name, "studentNo": no,
-            "overallAccuracy": _overall_accuracy(acc),
+            "overallAccuracy": overall["accuracy"],
             "accuracyBasis": _ACCURACY_BASIS,
-            "answeredQuestions": sum(hits for _r, hits in acc.values()),
+            "answeredQuestions": overall["answered"],
             "alerts": {
                 "red": sum(1 for a in alert_rows if a.level == "red"),
                 "yellow": sum(1 for a in alert_rows if a.level == "yellow"),
@@ -520,11 +510,11 @@ def kp_heatmap(ctx: ToolContext, dimension: str = "accuracy", limit: int = 10, k
             if dim == "mastery":
                 from app.services.kp_stats import mastery_by_kp
                 per_student[uid] = {k: round(float(v or 0), 1)
-                                    for k, v in mastery_by_kp(db, uid).items()}
+                                    for k, v in mastery_by_kp(db, uid, course_id).items()}
             else:
                 from app.services.scoring import quiz_accuracy_by_kp
                 per_student[uid] = {k: round(rate, 1)
-                                    for k, (rate, _h) in quiz_accuracy_by_kp(db, uid).items()}
+                                    for k, (rate, _h) in quiz_accuracy_by_kp(db, uid, course_id=course_id).items()}
 
         kp_ids = sorted({kp for m in per_student.values() for kp in m})
         if not kp_ids:

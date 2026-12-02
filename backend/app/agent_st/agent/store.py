@@ -62,26 +62,30 @@ class AgentStore:
         finally:
             db.close()
 
-    def add_message(self, session_id: str, role: str, content: str, tool_log: list | None = None) -> None:
+    def add_message(self, session_id: str, role: str, content: str, tool_log: list | None = None) -> int:
         """随消息落库的 JSON 元数据，不存文件字节。附件项保存随机 ID、名称、MIME 和大小，供历史预览与重新编辑恢复。"""
         db = self.persistence.SessionLocal()
         try:
             ChatSession, ChatMessage = self.persistence.ChatSession, self.persistence.ChatMessage
             # 原型角色 user/assistant → 正式 me/ai
             formal_role = {"user": "me", "assistant": "ai"}.get(role, role)
-            db.add(ChatMessage(
+            message = ChatMessage(
                 session_id=session_id,
                 role=formal_role,
                 content=content,
                 time_str=time.strftime("%H:%M"),
                 tool_log=json.dumps(tool_log, ensure_ascii=False) if tool_log else "[]",
-            ))
+            )
+            db.add(message)
             session = db.query(ChatSession).filter(ChatSession.session_id == session_id).first()
             if session:
                 if formal_role == "me" and not session.title:
                     session.title = (content or "新会话")[:50]
                 session.rounds = (session.rounds or 0) + (1 if formal_role == "ai" else 0)
+            db.flush()
+            message_id = message.id
             db.commit()
+            return message_id
         finally:
             db.close()
 
@@ -243,14 +247,18 @@ class AgentStore:
             return set()
         return existing_q_ids(self.course_id) | self.draft_q_ids()
 
-    def set_last_tool_log(self, session_id: str, tool_log: list, draft_id: str = "") -> None:
-        """把本轮工具调用日志回填到最后一条 AI 消息（供历史会话展示溯源过程）"""
+    def set_last_tool_log(self, session_id: str, tool_log: list, draft_id: str = "", message_id: int | None = None) -> None:
+        """运行层指定 message_id 精确回填；省略时保留旧调用的最后消息语义。"""
         db = self.persistence.SessionLocal()
         try:
             ChatMessage = self.persistence.ChatMessage
             row = (
                 db.query(ChatMessage)
-                .filter(ChatMessage.session_id == session_id, ChatMessage.role == "ai")
+                .join(self.persistence.ChatSession, ChatMessage.session_id == self.persistence.ChatSession.session_id)
+                .filter(ChatMessage.session_id == session_id, ChatMessage.role == "ai",
+                        self.persistence.ChatSession.user_id == self.user_id,
+                        self.persistence.ChatSession.course_id == (self.course_id or None),
+                        *([ChatMessage.id == message_id] if message_id is not None else []))
                 .order_by(ChatMessage.id.desc())
                 .first()
             )

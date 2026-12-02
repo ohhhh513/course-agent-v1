@@ -181,7 +181,7 @@ def build_system_prompt(
             parts.append(index)
         from .ui_actions import action_index
         parts.append(action_index(str(ctx.get("role") or "")))
-    prompt_ctx = {k: v for k, v in ctx.items() if k not in ("skillTools",) and not k.startswith("_")}
+    prompt_ctx = {k: v for k, v in ctx.items() if k not in ("skillTools", "userId") and not k.startswith("_")}
     parts.append("当前页面上下文：" + str(prompt_ctx))
     parts.append(_grounding_for_flow(flow, skill))
     from .teacher_support import teacher_support_enabled
@@ -201,4 +201,13 @@ def build_system_prompt(
     if skill and skill.get("custom") and not skill.get("trial"):
         parts.append(EXPLAIN_GROUNDING)
     parts.append("界面操作统一确认规则：所有角色涉及页面或弹窗的操作都先询问是否继续，由系统显示确认/取消。即使用户本轮说打开也只能准备auto=false的确认卡；不得自动跳转、不得在确认前声称正在打开、正在生成或已执行。出题、报告等生成入口也先确认；取消则不执行。")
+    if (
+        str(flow.get("id") or "") == "explain"
+        and str(ctx.get("role") or "") == "student"
+        and not (skill and skill.get("trial"))
+    ):
+        from app.services.learner_portrait import prompt_hint
+        hint = prompt_hint(str(ctx.get("userId") or ""), str(ctx.get("courseId") or ""))
+        if hint:
+            parts.append(hint)
     return "\n\n".join(parts)

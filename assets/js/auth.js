@@ -23,6 +23,8 @@ window.Auth = (function () {
   }
   function clearSession() {
     localStorage.removeItem(SESSION_KEY);
+    userRevision++;
+    refreshSequence++;
   }
 
   /* ---------------- 会话可用性校验 ---------------- */
@@ -82,9 +84,18 @@ window.Auth = (function () {
     },
 
     /** 退出 */
-    logout() {
-      try { API.auth.logout(); } catch (e) {}
+    async logout() {
+      await API.auth.logout();
       clearSession();
+    },
+
+    expireSession(reason = 'expired') {
+      clearSession();
+      API.config.token = 'Bearer <JWT>';
+      API.config.activeCourseId = '';
+      if (!/(?:index|forgot)\.html$/.test(location.pathname)) {
+        location.href = 'index.html?reason=' + (reason === 'password-changed' ? reason : 'expired');
+      }
     },
 
     getSession,

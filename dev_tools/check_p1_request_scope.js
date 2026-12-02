@@ -1,0 +1,23 @@
+'use strict';
+const assert = require('assert'), fs = require('fs'), vm = require('vm');
+let session = { token: 'one', loginStartedAt: 1, user: { userId: 'A' } };
+const context = { window: {}, API: { config: { token: 'one', activeCourseId: 'A' } },
+  Router: { current: 'graph' }, localStorage: { getItem: () => JSON.stringify(session) }, DOMException };
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('assets/js/shared/request-scope.js', 'utf8'), context);
+const scope = context.window.RequestScope;
+let paint = 0;
+const old = scope.guard('graph', () => paint++);
+scope.courseChanged(); context.API.config.activeCourseId = 'B';
+scope.courseChanged(); context.API.config.activeCourseId = 'A';
+old(); assert.equal(paint, 0, 'A -> B -> A invalidates old callbacks');
+const staleError = scope.guard('graph', () => paint++);
+scope.navigated(); context.Router.current = 'report';
+scope.navigated(); context.Router.current = 'graph';
+staleError(); assert.equal(paint, 0, 'leave and return invalidates errors/buttons');
+const oldLogin = scope.guard('graph', () => paint++);
+session = { ...session, loginStartedAt: 2 }; oldLogin(); assert.equal(paint, 0);
+const read1 = scope.begin('node'), read2 = scope.begin('node');
+assert.equal(read1(), false); assert.equal(read2(), true);
+scope.guard('graph', () => paint++)(); assert.equal(paint, 1);
+console.log('P1 request scope: course, navigation, login, request versions passed');

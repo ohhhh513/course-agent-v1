@@ -59,16 +59,8 @@
           const rid = b.dataset.res;
           if (confirm(`确定删除资源「${b.dataset.title}」吗？\n删除后学生端将不可见，其在 AI 知识库（RAG）中的切片也会一并移除。`)) {
             API.teacher.deleteResource(rid).then(r => {
-              const n = r && r.ragChunksRemoved;
-              if (n === null || n === undefined) {
-                Toast.ok('已删除', '该资源没有可定位的源文件，未涉及 RAG 切片清理');
-              } else if (n > 0) {
-                Toast.ok('已删除', `同时已从 AI 知识库移除 ${n} 条 RAG 切片`);
-              } else if (n === 0) {
-                Toast.ok('已删除', '该资源此前未加入 AI 知识库，无需清理切片');
-              } else {
-                Toast.warn('资源已删除', '但 RAG 切片清理失败，请稍后在「智能体知识库统计」中核对');
-              }
+              if (r.fileCleanupPending) Toast.warn('资源已删除', '源文件清理失败，请联系管理员核对；旧索引证据已停用');
+              else Toast.ok('资源已删除', r.rag?.message || '知识库索引正在同步，可在题库的同步状态中查看和重试');
               this.load();
             }).catch(err => Toast.error('删除失败', err && err.message || ''));
           }
@@ -150,8 +142,8 @@
               category: U.$('#trECat', ov).value,
               tagIds: tagPicker.getTagIds(),
             };
-            API.teacher.updateResource(r.resId, payload).then(() => {
-              Toast.ok('资源已更新');
+            API.teacher.updateResource(r.resId, payload).then(result => {
+              Toast.ok('资源已更新', result.rag?.message || '知识库索引正在同步');
               close();
               self.load();
             }).catch(err => Toast.error('保存失败', (err && err.message) || ''));

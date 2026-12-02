@@ -76,17 +76,23 @@ def _student_ids(db: Session, course_id: str) -> list[str]:
     return [uid for (uid,) in rows]
 
 
-def list_for_student(db: Session, course_id: str, user_id: str, limit: int = 3) -> dict:
+def list_for_student(db: Session, course_id: str, user_id: str) -> dict:
     rows = _share_query(db, course_id).all()
     rows.sort(key=lambda r: ((r.duration or ""), r.res_id), reverse=True)
     today = china_today()
     today_rows = [r for r in rows if r.duration == today]
-    chosen = (today_rows or rows)[: max(1, min(limit, 6))]
-    read_map = progress_map(db, user_id, [r.res_id for r in chosen])
+    chosen = today_rows or rows
+    history_rows = [r for r in rows if r.duration != today]
+    read_map = progress_map(db, user_id, [r.res_id for r in rows])
+
+    def pack(items):
+        return [serialize(r, read=(read_map.get(r.res_id) and read_map[r.res_id].progress >= 100)) for r in items]
+
     return {
         "today": today,
         "label": "今日更新" if today_rows else "近期更新",
-        "list": [serialize(r, read=(read_map.get(r.res_id) and read_map[r.res_id].progress >= 100)) for r in chosen],
+        "list": pack(chosen),
+        "history": pack(history_rows),
     }
 
 

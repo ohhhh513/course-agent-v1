@@ -60,38 +60,15 @@ if not exist "%BACKEND%\requirements.txt" (
     pause
     exit /b 1
 )
-echo        Environment OK.
-REM Read-only diagnostic: do not install, kill processes, or start the server.
-if /i "%~1"=="--check" exit /b 0
-
-REM --- 2. Kill anything on the port ---
-echo.
-echo  [2/5] Clearing port %PORT%...
-set "KILLED=0"
-for /f "tokens=5" %%P in ('netstat -ano -p TCP ^| findstr ":%PORT%" ^| findstr LISTENING 2^>nul') do (
-    echo        Killing PID=%%P
-    taskkill /F /PID %%P >nul 2>nul
-    set "KILLED=1"
-)
-if !KILLED!==0 echo        No process was listening on port %PORT%.
-ping -n 3 127.0.0.1 >nul
-
-REM --- 3. Ensure dependencies ---
-echo.
-echo  [3/5] Checking dependencies...
-REM Include openai so a missing SDK does not silently disable model calls.
-"%PYTHON%" -c "import fastapi, sqlalchemy, uvicorn, jose, passlib, openai" 2>nul
+echo        Checking installed versions and port without changing the environment...
+"%PYTHON%" "%PROJECT%dev_tools\check_environment.py" --port %PORT%
 if errorlevel 1 (
-    echo  First run - installing dependencies, please wait...
-    cd /d "%BACKEND%"
-    "%PYTHON%" -m pip install -r requirements.txt
-    if errorlevel 1 goto DEPENDENCY_INSTALL_FAILED
-    "%PYTHON%" -m pip install bcrypt==4.0.1
-    if errorlevel 1 goto DEPENDENCY_INSTALL_FAILED
-    echo  Dependencies installed.
-) else (
-    echo        Dependencies OK.
+    echo  [ERROR] Environment or port check failed. No process was stopped.
+    if /i "%~1"=="--check" exit /b 1
+    pause
+    exit /b 1
 )
+if /i "%~1"=="--check" exit /b 0
 
 REM --- 4. Launch backend ---
 echo.
@@ -116,7 +93,7 @@ if %RETRY% gtr 45 (
     pause
     exit /b 1
 )
-"%PYTHON%" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:%PORT%/health', timeout=2)" 2>nul
+"%PYTHON%" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:%PORT%/health/ready', timeout=2)" 2>nul
 if errorlevel 1 (
     <nul set /p "=       ... still starting %RETRY% of 45"
     ping -n 2 127.0.0.1 >nul

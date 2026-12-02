@@ -4,6 +4,7 @@ from app.agent_st.agent.context import ToolContext
 from app.agent_st.agent.registry import tool
 from app.agent_st.rag import structure
 from app.agent_st.rag.topic import resolve_topic as resolve_topic_impl
+from app.services.exam_visibility import for_tool_context
 
 
 @tool(
@@ -51,6 +52,7 @@ def resolve_topic(
         kp_id=ctx_kps[0] if ctx_kps else None,
         chapter_id=chapter_id or extra.get("chapterId"),
         q_id=target_q,
+        exclude_q_ids=for_tool_context(ctx),
     )
 
     # 上下文显式给了多个知识点时，整体作为定位结果（与主库多 KP 口径一致：

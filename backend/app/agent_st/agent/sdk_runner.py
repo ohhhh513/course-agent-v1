@@ -30,7 +30,7 @@ from .config import get_settings
 from .context import ToolContext
 from .chat_skills import bind_skill
 from .loader import bind_course_identity, build_system_prompt, load_flow, load_persona
-from .registry import execute, openai_tools
+from .registry import execute, openai_tools, tool_ok
 from .store import AgentStore
 from ..net import async_client
 
@@ -83,7 +83,7 @@ def _make_invoker(tool_name: str, ctx: ToolContext, emit: Callable[[Event], None
             return json.dumps({"ok": False, "cancelled": True}, ensure_ascii=False)
         _log_tool(ctx, tool_name, args, result)
         preview = result if not isinstance(result, list) else result[:4]
-        emit({"type": "tool_end", "name": tool_name, "ok": True, "preview": preview})
+        emit({"type": "tool_end", "name": tool_name, "ok": tool_ok(result), "preview": preview})
         for event in draft_events_for_tool(tool_name, result, ctx):
             emit(event)
         if cancel_key and cancel.is_requested(cancel_key) and not saved_batch:
@@ -165,16 +165,20 @@ async def _run_async(message: str, flow_id: str, session_id: str, context: dict 
     # 与 legacy 路径一致：附件正文与账号解析结果都不进 system 提示词
     # （附件正文只拼进本轮用户消息；账号表由 preview_account_import 工具按需读取）
     _atts = [a for a in (extra.get("attachments") or []) if isinstance(a, dict)]
+    prompt_extra = bind_course_identity(
+        {k: v for k, v in extra.items() if k not in ("attachments", "account_import")},
+        store.course_id,
+    )
+    prompt_extra["userId"] = ctx.user_id
     instructions = build_system_prompt(
         persona, flow,
-        bind_course_identity(
-            {k: v for k, v in extra.items() if k not in ("attachments", "account_import")},
-            store.course_id,
-        ),
+        prompt_extra,
         course_catalog=catalog,
         skill=skill)
 
     role = str(extra.get("role") or "").strip()
+    from .conversation_context import prompt as conversation_prompt
+    instructions += conversation_prompt(store, session_id, role, skill_tools, trial=bool(skill and skill.get("trial")))
     tools = _build_tools(flow_id, skill_tools, ctx, emit, role=role)
     max_turns = int(flow.get("max_steps") or persona.get("max_steps") or settings.max_steps)
 
@@ -249,7 +253,9 @@ async def _run_async(message: str, flow_id: str, session_id: str, context: dict 
     if stopped:
         partial = "".join(text_parts).strip()
         if partial:
-            store.add_message(session_id, "assistant", partial)
+            message_id = store.add_message(session_id, "assistant", partial)
+            ctx.turn["conversation_stopped"] = True
+            persist_side_effects(store, session_id, ctx, message_id)
         emit({"type": "citations", "items": []})
         emit({"type": "done", "drafts": ctx.turn.get("drafts") or [], "out_of_scope": False})
         return
@@ -267,11 +273,17 @@ async def _run_async(message: str, flow_id: str, session_id: str, context: dict 
         final_text = question_fallback(ctx.turn) or "（模型没有返回文本）"
         emit({"type": "text", "delta": final_text})
 
+    from .completion import completion_notice
+    notice = completion_notice(final_text, ctx)
+    if notice:
+        final_text += notice
+        emit({"type": "text", "delta": notice})
+
     emit({"type": "citations", "items": _citations_from_turn(ctx.turn)})
     out_of_scope = _explain_out_of_scope(ctx, message) if flow_id == "explain" else False
     ctx.turn["out_of_scope"] = out_of_scope        # 落库前写入，persist_side_effects 从 ctx.turn 取
-    store.add_message(session_id, "assistant", final_text)
-    persist_side_effects(store, session_id, ctx)
+    message_id = store.add_message(session_id, "assistant", final_text)
+    persist_side_effects(store, session_id, ctx, message_id)
     # 界面动作：只读建议 + 写操作的待批准卡片（P2c），与 legacy 路径一致地透出
     for ev in action_events(ctx):
         emit(ev)

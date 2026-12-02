@@ -7,7 +7,7 @@ AI 智能答疑接口：/ai/*
 会话历史复用 chat_sessions / chat_messages（flow_id='explain'）。
 """
 import json, uuid
-from fastapi import APIRouter, Depends, Body, Query, Request
+from fastapi import APIRouter, Depends, Body, Query, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -112,8 +112,11 @@ def ai_session_messages(
     if not rows:
         # 不再兜底返回他人的 chat_messages —— 新会话无消息则返回空
         return ok([])
+    from ..services.draft_revocation import can_revoke
     items = [
         {
+            "messageId": m.id,
+            "canRevokeDrafts": user.role in ("teacher", "admin") and can_revoke(db, m, user.user_id, course_id),
             "role": m.role, "method": m.method, "content": m.content,
             "time": m.time_str, "citations": loads(m.citations) or [],
             "toolLog": loads(getattr(m, "tool_log", None)) or [],
@@ -121,6 +124,16 @@ def ai_session_messages(
         for m in rows
     ]
     return ok(items)
+
+
+@router.post("/messages/{message_id}/revoke-drafts")
+def revoke_message_drafts(message_id: int, db: Session = Depends(get_db),
+                          user=Depends(get_current_user), course_id: str = Depends(get_current_course_id)):
+    if user.role not in ("teacher", "admin"):
+        raise HTTPException(403, "只有教师或管理员可以撤销自己的未发布草稿")
+    from ..services.draft_revocation import revoke
+    user_id = user.user_id
+    return ok(revoke(db, message_id, user_id, course_id))
 
 
 @router.get("/sessions/{session_id}/attachments/{attachment_id}")

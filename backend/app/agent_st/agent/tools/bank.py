@@ -4,6 +4,7 @@ from app.agent_st.agent.context import ToolContext
 from app.agent_st.agent.registry import tool
 from app.agent_st.rag.bank import get_question as load_one
 from app.agent_st.rag.bank import search_similar
+from app.services.exam_visibility import for_tool_context
 
 
 def _course_id(ctx: ToolContext) -> str:
@@ -30,6 +31,8 @@ def get_question(ctx: ToolContext, q_id: str, include_answer: bool | None = None
     course_id = _course_id(ctx)
     if not course_id:
         return {"error": "缺少课程上下文，无法读取题目", "q_id": q_id}
+    if str(q_id) in for_tool_context(ctx):
+        return {"error": "该题暂不开放题库讲解，请先完成试卷测验", "q_id": q_id}
     item = load_one(course_id, str(q_id), include_answer=bool(include_answer))
     if item is None:
         return {"error": "题目不存在", "q_id": q_id}

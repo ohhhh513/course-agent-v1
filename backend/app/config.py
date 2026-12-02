@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     LLM_MODEL: str = os.getenv("LLM_MODEL", "deepseek-chat")
     # 对话运行层：legacy（现有手写工具循环）| sdk（OpenAI Agents SDK）
     # 默认沿用现有实现，切换成 sdk 后 /ai/chat/stream 的事件契约与前端完全不变。
+    AGENT_CONVERSATION_CONTEXT_ENABLED: bool = True
     AGENT_RUNTIME: str = os.getenv("AGENT_RUNTIME", "legacy")
     # 教师联网备课：自动复用官方 DeepSeek 配置，也可显式选择 Tavily。
     TEACHER_WEB_SEARCH_ENABLED: bool = True

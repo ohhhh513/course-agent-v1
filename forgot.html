@@ -27,33 +27,25 @@
   <main class="auth-card">
     <div class="auth-card__mode">找回密码</div>
 
-    <form id="resetForm" novalidate>
-      <div class="field">
-        <label>账号</label>
-        <input class="input" id="username" placeholder="请输入账号" autocomplete="username">
-      </div>
-      <div class="field">
-        <label>新密码</label>
-        <input class="input" id="password" type="password" placeholder="至少 6 位" autocomplete="new-password">
-      </div>
-      <div class="field">
-        <label>确认新密码</label>
-        <input class="input" id="confirm" type="password" placeholder="再次输入新密码" autocomplete="new-password">
-      </div>
-      <div class="auth-error" id="resetErr"></div>
-      <button class="btn btn--primary btn--block is-ready" id="resetBtn" type="submit">重置密码</button>
-    </form>
+    <section class="stack" style="gap:16px" aria-labelledby="recoveryTitle">
+      <h2 id="recoveryTitle">联系管理员重置密码</h2>
+      <p>平台目前通过管理员核验身份后找回账号，不提供匿名自助重置。</p>
+      <ol style="padding-left:22px;line-height:1.9">
+        <li>向学校或课程平台管理员提供账号、姓名及所属班级或课程。</li>
+        <li>管理员核验身份后，在「账号管理」中重置该账号的密码，并告知你新的登录密码。</li>
+        <li>返回登录页，使用新密码登录，再到个人中心「修改密码」设置自己的密码。</li>
+      </ol>
+      <p class="fz-12 t-dim">如果你记得当前密码且仍可登录，可直接在个人中心修改密码。</p>
+      <a class="btn btn--primary btn--block" href="index.html">返回登录</a>
+    </section>
 
     <div class="auth-foot"><a href="index.html">返回登录</a></div>
   </main>
 </div>
 
 <script src="assets/js/common.js"></script>
-<script src="assets/js/api.js"></script>
-<script src="assets/js/auth.js"></script>
 <script>
   Theme.init();
-  Auth.init();
 
   (function () {
     const slides = U.$$('.auth-bg__slide');
@@ -66,30 +58,6 @@
     }, 8000);
   })();
 
-  const form = U.$('#resetForm');
-  const errEl = U.$('#resetErr');
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    errEl.textContent = '';
-    const username = U.$('#username').value.trim();
-    const password = U.$('#password').value;
-    const confirm = U.$('#confirm').value;
-
-    if (!username) return void (errEl.textContent = '请输入账号');
-    if (password.length < 6) return void (errEl.textContent = '新密码至少 6 位');
-    if (password !== confirm) return void (errEl.textContent = '两次输入的密码不一致');
-
-    const btn = U.$('#resetBtn');
-    btn.disabled = true; btn.textContent = '重置中…';
-    try {
-      await Auth.resetPassword({ username, password });
-      Toast.ok('密码已重置', '请使用新密码登录');
-      setTimeout(() => { location.href = 'index.html'; }, 1100);
-    } catch (err) {
-      errEl.textContent = (err && err.message) || '重置失败，请重试';
-      btn.disabled = false; btn.textContent = '重置密码';
-    }
-  });
 </script>
 </body>
 </html>

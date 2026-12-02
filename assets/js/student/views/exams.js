@@ -54,7 +54,7 @@ const StudentExams = {
     if (!box || !this._activeTab()) return;
     const courseId = API.config.activeCourseId;
     box.innerHTML = '<div class="card"><div class="card__body t-dim">加载已发布试卷…</div></div>';
-    API.practice.exams().then(data => {
+    API.practice.exams().then(RequestScope.guard(Router.current, data => {
       if (U.$('#pBody') !== box || !this._activeTab() || API.config.activeCourseId !== courseId) return;
       this.papers = data.list || [];
       const points = new Map();
@@ -86,39 +86,39 @@ const StudentExams = {
           </div>
         </div>
         <div id="examPaperList" class="exam-paper-list" aria-live="polite"></div>`;
-      U.$('#examSearch', box).addEventListener('input', event => {
+      U.$('#examSearch', box).addEventListener('input', RequestScope.guard(Router.current, event => {
         this.query = event.target.value.trim();
         this.renderPaperCards();
-      });
+      }));
       const kpPicker = U.$('#examKpFilter', box);
       const syncKpSelection = () => {
         kpPicker.querySelector('[data-exam-kp-label]').textContent = this.kpFilters.length ? `已选 ${this.kpFilters.length} 个知识点` : '全部知识点';
         kpPicker.querySelector('[data-exam-kp-clear]').disabled = this.kpFilters.length === 0;
         this.renderPaperCards();
       };
-      kpPicker.addEventListener('change', event => {
+      kpPicker.addEventListener('change', RequestScope.guard(Router.current, event => {
         if (!event.target.matches('[data-exam-kp]')) return;
         this.kpFilters = [...kpPicker.querySelectorAll('[data-exam-kp]:checked')].map(input => input.value);
         syncKpSelection();
-      });
-      kpPicker.querySelector('[data-exam-kp-clear]').addEventListener('click', () => {
+      }));
+      kpPicker.querySelector('[data-exam-kp-clear]').addEventListener('click', RequestScope.guard(Router.current, () => {
         this.kpFilters = [];
         kpPicker.querySelectorAll('[data-exam-kp]').forEach(input => { input.checked = false; });
         syncKpSelection();
-      });
-      U.$('.exam-filters', box).addEventListener('click', event => { if (!kpPicker.contains(event.target)) kpPicker.open = false; });
-      U.$('#examStateFilter', box).addEventListener('change', event => {
+      }));
+      U.$('.exam-filters', box).addEventListener('click', RequestScope.guard(Router.current, event => { if (!kpPicker.contains(event.target)) kpPicker.open = false; }));
+      U.$('#examStateFilter', box).addEventListener('change', RequestScope.guard(Router.current, event => {
         this.testFilter = event.target.value;
         this.renderPaperCards();
-      });
+      }));
       this.renderPaperCards();
-    }).catch(error => {
+    })).catch(RequestScope.guard(Router.current, error => {
       if (U.$('#pBody') === box && this._activeTab()) {
         box.innerHTML = `<div class="callout callout--warn">试卷加载失败：${U.esc(error.message || '请重试')}</div>
           <button class="btn btn--outline" id="examReload">重新加载</button>`;
-        U.$('#examReload', box).addEventListener('click', () => this.renderList());
+        U.$('#examReload', box).addEventListener('click', RequestScope.guard(Router.current, () => this.renderList()));
       }
-    });
+    }));
   },
 
   renderPaperCards() {
@@ -155,22 +155,24 @@ const StudentExams = {
         <button class="btn btn--primary exam-start" ${completed ? `data-exam-result="${U.esc(paper.lastAttemptId || '')}"` : `data-exam-start="${U.esc(paper.paperId)}"`}>${icon(completed ? 'file' : paper.inProgress ? 'arrowRight' : 'play')} ${state}</button>
       </article>`;
     }).join('');
-    U.$$('[data-exam-start]', list).forEach(button => button.addEventListener('click', () => this.start(button.dataset.examStart)));
-    U.$$('[data-exam-result]', list).forEach(button => button.addEventListener('click', () => this.viewResult(button.dataset.examResult, button)));
+    U.$$('[data-exam-start]', list).forEach(button => button.addEventListener('click', RequestScope.guard(Router.current, () => this.start(button.dataset.examStart))));
+    U.$$('[data-exam-result]', list).forEach(button => button.addEventListener('click', RequestScope.guard(Router.current, () => this.viewResult(button.dataset.examResult, button))));
   },
 
   async viewResult(attemptId, button) {
+    const _requestCurrent = RequestScope.capture(Router.current);
+
     if (!attemptId) { Toast.warn('缺少作答记录，请刷新试卷列表后重试'); return; }
     const request = ++this._readSequence, context = this._contextKey(), box = U.$('#pBody');
     const current = () => request === this._readSequence && context === this._contextKey() && this._activeTab() && U.$('#pBody') === box;
     if (button) button.disabled = true;
     try {
-      const result = await API.practice.examResult({ attemptId });
+      const result = await RequestScope.wait(API.practice.examResult({ attemptId }), _requestCurrent);
       if (!current()) return;
       this.attempt = null; this.pendingTarget = null; this.result = result;
       this.renderResult();
-    } catch (error) { if (current()) Toast.error('作答详情加载失败', error.message || '请重试'); }
-    finally { if (button?.isConnected) button.disabled = false; }
+    } catch (error) { if (!_requestCurrent()) return;  if (current()) Toast.error('作答详情加载失败', error.message || '请重试'); }
+    finally { if (!_requestCurrent()) return;  if (button?.isConnected) button.disabled = false; }
   },
 
   rankLabel(ranking) {
@@ -188,9 +190,11 @@ const StudentExams = {
         const content = ov.querySelector('#examRankingContent');
         const current = () => ov.isConnected && context === this._contextKey() && this.result === result && this._activeTab();
         const load = async () => {
+          const _requestCurrent = RequestScope.capture(Router.current);
+
           content.textContent = '加载班级排名…';
           try {
-            const ranking = await API.practice.examRanking({ paperId: result.paperId });
+            const ranking = await RequestScope.wait(API.practice.examRanking({ paperId: result.paperId }), _requestCurrent);
             if (!current()) { close(); return; }
             result.ranking = ranking;
             const rank = U.$('#examClassRank');
@@ -204,10 +208,10 @@ const StudentExams = {
                 <td>${item.status === 'finished' ? `${U.esc(item.score)} / ${U.esc(item.totalScore)}` : '—'}</td><td>${item.status === 'finished' ? this.formatDuration(item.durationSeconds) : '—'}</td>
                 <td>${item.status === 'finished' ? '已测验' : '<span class="t-dim">未测验</span>'}</td></tr>`).join('') || '<tr><td colspan="5" class="t-dim">暂无班级排名</td></tr>'}
               </tbody></table></div>`;
-          } catch (error) {
+          } catch (error) { if (!_requestCurrent()) return;
             if (!current()) { close(); return; }
             content.innerHTML = `<p class="t-danger">排名加载失败：${U.esc(error.message || '请重试')}</p><button class="btn btn--outline" id="examRankingRetry">重新加载</button>`;
-            content.querySelector('#examRankingRetry').addEventListener('click', load);
+            content.querySelector('#examRankingRetry').addEventListener('click', RequestScope.guard(Router.current, load));
           }
         };
         load();
@@ -230,12 +234,14 @@ const StudentExams = {
   },
 
   async start(paperId) {
+    const _requestCurrent = RequestScope.capture(Router.current);
+
     if (this.startingPaperId) return;
     this.startingPaperId = paperId;
     const button = document.querySelector(`[data-exam-start="${CSS.escape(paperId)}"]`);
     if (button) button.disabled = true;
     try {
-      const data = await API.practice.startExam({ paperId });
+      const data = await RequestScope.wait(API.practice.startExam({ paperId }), _requestCurrent);
       this.attempt = data;
       this.result = null;
       this.answers = Object.assign({}, data.answers || {});
@@ -245,9 +251,9 @@ const StudentExams = {
       if (this.index < 0) this.index = 0;
       this.saveQueue = Promise.resolve();
       this.renderAttempt();
-    } catch (error) {
+    } catch (error) { if (!_requestCurrent()) return;
       Toast.error('试卷无法打开', error.message || '请稍后重试');
-    } finally {
+    } finally { if (!_requestCurrent()) return;
       this.startingPaperId = '';
       if (button && button.isConnected) button.disabled = false;
     }
@@ -275,16 +281,16 @@ const StudentExams = {
     const attemptId = this.attempt.attemptId;
     this.answers[itemId] = answer;
     const operation = () => API.practice.saveExamAnswer({ attemptId, itemId, answer, durationSeconds: duration || 0 });
-    this.saveQueue = this.saveQueue.catch(() => {}).then(operation);
+    this.saveQueue = this.saveQueue.catch(RequestScope.guard(Router.current, () => {})).then(RequestScope.guard(Router.current, operation));
     const queued = this.saveQueue;
-    queued.then(() => {
+    queued.then(RequestScope.guard(Router.current, () => {
       const status = U.$('#examSaveStatus');
       if (status && this.running) status.textContent = '已自动保存';
-    }).catch(error => {
+    })).catch(RequestScope.guard(Router.current, error => {
       const status = U.$('#examSaveStatus');
       if (status && this.running) status.textContent = '保存失败，请检查网络后重试';
       console.warn('[exam] answer autosave failed', error);
-    });
+    }));
     return queued;
   },
 
@@ -294,13 +300,15 @@ const StudentExams = {
     const status = U.$('#examSaveStatus');
     if (status) status.textContent = '正在保存…';
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => {
+    this.saveTimer = setTimeout(RequestScope.guard(Router.current, () => {
       const answer = this._answerFor(question);
-      this._queueSave(question.itemId, answer, this._itemDuration(question)).catch(() => {});
-    }, 350);
+      this._queueSave(question.itemId, answer, this._itemDuration(question)).catch(RequestScope.guard(Router.current, () => {}));
+    }), 350);
   },
 
   async _saveCurrent() {
+    const _requestCurrent = RequestScope.capture(Router.current);
+
     const question = this._currentQuestion();
     if (!question || !this.running) return;
     clearTimeout(this.saveTimer);
@@ -383,22 +391,22 @@ const StudentExams = {
     };
     const timer = U.$('#examClock', box);
     if (timer) timer.textContent = clockText();
-    this.clockTimer = setInterval(() => {
+    this.clockTimer = setInterval(RequestScope.guard(Router.current, () => {
       const element = U.$('#examClock');
       if (!element || !this.running) { clearInterval(this.clockTimer); return; }
       element.textContent = clockText();
-    }, 1000);
+    }), 1000);
 
     if (q.type === 'blank') {
       U.$$('.exam-blank', box).forEach((input, i) => {
         input.value = blankValues[i] || '';
-        input.addEventListener('input', () => { this._scheduleSave(); this._updateProgress(); });
+        input.addEventListener('input', RequestScope.guard(Router.current, () => { this._scheduleSave(); this._updateProgress(); }));
       });
     } else {
       const picked = new Set(String(stored).split(''));
       U.$$('#examOptions .opt', box).forEach(option => {
         if (picked.has(option.dataset.key)) option.classList.add('is-picked');
-        option.addEventListener('click', () => {
+        option.addEventListener('click', RequestScope.guard(Router.current, () => {
           if (q.type === 'multi') option.classList.toggle('is-picked');
           else {
             U.$$('#examOptions .opt', box).forEach(other => other.classList.remove('is-picked'));
@@ -406,16 +414,16 @@ const StudentExams = {
           }
           this._scheduleSave();
           this._updateProgress();
-        });
+        }));
       });
     }
     this._mountFigure(box, q.figure);
-    U.$('#examExit', box).addEventListener('click', () => this.requestExit(null));
-    U.$('#examPrev', box).addEventListener('click', () => this.switchQuestion(this.index - 1));
+    U.$('#examExit', box).addEventListener('click', RequestScope.guard(Router.current, () => this.requestExit(null)));
+    U.$('#examPrev', box).addEventListener('click', RequestScope.guard(Router.current, () => this.switchQuestion(this.index - 1)));
     const next = U.$('#examNext', box);
-    if (next) next.addEventListener('click', () => this.switchQuestion(this.index + 1));
-    U.$$('[data-exam-index]', box).forEach(button => button.addEventListener('click', () => this.switchQuestion(Number(button.dataset.examIndex))));
-    U.$('#examSubmit', box).addEventListener('click', () => this.requestSubmit());
+    if (next) next.addEventListener('click', RequestScope.guard(Router.current, () => this.switchQuestion(this.index + 1)));
+    U.$$('[data-exam-index]', box).forEach(button => button.addEventListener('click', RequestScope.guard(Router.current, () => this.switchQuestion(Number(button.dataset.examIndex)))));
+    U.$('#examSubmit', box).addEventListener('click', RequestScope.guard(Router.current, () => this.requestSubmit()));
   },
 
   _updateProgress() {
@@ -433,24 +441,28 @@ const StudentExams = {
   },
 
   async switchQuestion(nextIndex) {
+    const _requestCurrent = RequestScope.capture(Router.current);
+
     if (nextIndex < 0 || nextIndex >= this.attempt.questions.length || nextIndex === this.index) return;
     try {
-      await this._saveCurrent();
+      await RequestScope.wait(this._saveCurrent(), _requestCurrent);
       const current = this._currentQuestion();
       if (current) this.durations[current.itemId] = this._itemDuration(current);
       this.index = nextIndex;
       this.renderAttempt();
-    } catch (error) { Toast.error('答案保存失败', '网络恢复后再切换题目，当前作答仍保留在页面中'); }
+    } catch (error) { if (!_requestCurrent()) return;  Toast.error('答案保存失败', '网络恢复后再切换题目，当前作答仍保留在页面中'); }
   },
 
   async requestSubmit() {
+    const _requestCurrent = RequestScope.capture(Router.current);
+
     const missing = this.attempt.questions.filter(q => !this._hasAnswer(q, q.itemId === this._currentQuestion().itemId ? this._answerFor(q) : this.answers[q.itemId] || '')).length;
     if (!missing) return this.finish();
     Modal.open({
       title: '确认交卷',
       body: `<div class="callout callout--warn" style="margin:0"><div><b>还有 ${missing} 道题没有作答。</b><div class="fz-12 t-dim">交卷后会立即计算成绩，并将本次作答计入练习正确率和错题本。</div></div></div>`,
       footer: '<button class="btn" data-close>继续检查</button><button class="btn btn--primary" id="examConfirmSubmit">仍然交卷</button>',
-      onMount: (overlay, close) => U.$('#examConfirmSubmit', overlay).addEventListener('click', () => { close(); this.finish(); })
+      onMount: (overlay, close) => U.$('#examConfirmSubmit', overlay).addEventListener('click', RequestScope.guard(Router.current, () => { close(); this.finish(); }))
     });
   },
 
@@ -463,32 +475,36 @@ const StudentExams = {
       body: `<div class="callout callout--warn" style="margin:0"><div><b>退出后将立即交卷并结算成绩。</b><div class="fz-12 t-dim">未作答的题目按答错计入成绩。结算后会显示本次得分和答题情况。</div></div></div>`,
       footer: '<button class="btn" data-close>继续答题</button><button class="btn btn--danger" id="examConfirmExit">退出并交卷</button>',
       onClose: () => { if (!confirmed && this.running) this.pendingTarget = null; },
-      onMount: (overlay, close) => U.$('#examConfirmExit', overlay).addEventListener('click', async () => {
+      onMount: (overlay, close) => U.$('#examConfirmExit', overlay).addEventListener('click', RequestScope.guard(Router.current, async () => {
+        const _requestCurrent = RequestScope.capture(Router.current);
+
         const button = U.$('#examConfirmExit', overlay);
         button.disabled = true;
         confirmed = true;
-        try { close(); await this.finish(); }
-        catch (_) { this.pendingTarget = null; }
-      })
+        try { close(); await RequestScope.wait(this.finish(), _requestCurrent); }
+        catch (_) { if (!_requestCurrent()) return;  this.pendingTarget = null; }
+      }))
     });
   },
 
   async finish(options = {}) {
+    const _requestCurrent = RequestScope.capture(Router.current);
+
     if (!this.running || this.finishing) return;
     this.finishing = true;
     clearTimeout(this.saveTimer);
     clearInterval(this.clockTimer);
     try {
-      await this._saveCurrent();
-      await this.saveQueue;
-      const result = await API.practice.finishExam({ attemptId: this.attempt.attemptId });
+      await RequestScope.wait(this._saveCurrent(), _requestCurrent);
+      await RequestScope.wait(this.saveQueue, _requestCurrent);
+      const result = await RequestScope.wait(API.practice.finishExam({ attemptId: this.attempt.attemptId }), _requestCurrent);
       this.attempt.status = 'finished';
       this.result = result;
       this.finishing = false;
       clearInterval(this.clockTimer);
       if (options.render !== false) this.renderResult();
       return result;
-    } catch (error) {
+    } catch (error) { if (!_requestCurrent()) return;
       this.finishing = false;
       Toast.error('试卷结算失败', error.message || '请检查网络后重试');
       throw error;
@@ -517,10 +533,10 @@ const StudentExams = {
     </article>`).join('')}</div>
     ${targetLabel ? `<div class="row exam-result-actions"><button class="btn btn--primary" id="examContinueTarget">继续：${U.esc(targetLabel)}</button></div>` : ''}`;
     (result.items || []).forEach((item, i) => this._mountFigure(box.querySelectorAll('.exam-result-item')[i], item.figure));
-    U.$('#examBackList', box).addEventListener('click', () => this.backToList());
-    U.$('#examViewRanking', box).addEventListener('click', () => this.openRanking());
+    U.$('#examBackList', box).addEventListener('click', RequestScope.guard(Router.current, () => this.backToList()));
+    U.$('#examViewRanking', box).addEventListener('click', RequestScope.guard(Router.current, () => this.openRanking()));
     const continueButton = U.$('#examContinueTarget', box);
-    if (continueButton) continueButton.addEventListener('click', () => this.continueTarget());
+    if (continueButton) continueButton.addEventListener('click', RequestScope.guard(Router.current, () => this.continueTarget()));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   },
 
@@ -588,24 +604,26 @@ const StudentExams = {
           }
         }
       });
-      U.$('#examCourseSettle', finishPrompt.el).addEventListener('click', async () => {
+      U.$('#examCourseSettle', finishPrompt.el).addEventListener('click', RequestScope.guard(Router.current, async () => {
+        const _requestCurrent = RequestScope.capture(Router.current);
+
         const button = U.$('#examCourseSettle', finishPrompt.el);
         button.disabled = true;
         try {
-          const result = await this.finish({ render: false });
+          const result = await RequestScope.wait(this.finish({ render: false }), _requestCurrent);
           if (completed) { this.renderResult(); return; }
           stage = 1;
           finishPrompt.el.querySelector('.modal__head h3').textContent = '本次测验已结算';
           finishPrompt.el.querySelector('.modal__body').innerHTML = `<div class="exam-course-result"><b>${U.esc(result.title)}</b><strong>${U.esc(result.score)} / ${U.esc(result.totalScore)} 分</strong><span>正确率 ${U.esc(result.accuracy)}% · ${this.formatDuration(result.durationSeconds)}</span></div>`;
           finishPrompt.el.querySelector('.modal__foot').innerHTML = '<button class="btn" id="examCourseStay">留在当前课程</button><button class="btn btn--primary" id="examCourseContinue">确认切换课程</button>';
-          U.$('#examCourseStay', finishPrompt.el).addEventListener('click', () => {
+          U.$('#examCourseStay', finishPrompt.el).addEventListener('click', RequestScope.guard(Router.current, () => {
             completed = true; finishPrompt.close(); this.renderResult(); resolve(false);
-          });
-          U.$('#examCourseContinue', finishPrompt.el).addEventListener('click', () => {
+          }));
+          U.$('#examCourseContinue', finishPrompt.el).addEventListener('click', RequestScope.guard(Router.current, () => {
             completed = true; finishPrompt.close(); resolve(true);
-          });
-        } catch (_) { button.disabled = false; }
-      });
+          }));
+        } catch (_) { if (!_requestCurrent()) return;  button.disabled = false; }
+      }));
     });
   },
 

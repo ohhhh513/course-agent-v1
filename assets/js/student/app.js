@@ -26,8 +26,8 @@
     }
     function loadMsgBadge() {
       return API.student.messages()
-        .then(r => updateMsgBadge((r.list || []).filter(m => !m.read).length))
-        .catch(() => {});
+        .then(RequestScope.guard(null, r => updateMsgBadge((r.list || []).filter(m => !m.read).length)))
+        .catch(RequestScope.guard(null, () => {}));
     }
     // 供其它视图（如「预警与提醒」页读完私信后）刷新顶栏消息角标
     window.refreshMsgBadge = loadMsgBadge;
@@ -74,14 +74,14 @@
     function refreshStudentUpdatedAt() {
       const courseId = API.config.activeCourseId;
       if (!courseId) return;
-      API.student.dashboard().then(d => {
+      API.student.dashboard().then(RequestScope.guard(null, d => {
         if (API.config.activeCourseId !== courseId) return;
         const tag = U.$('#updateTag');
         if (tag && d && d.coreMetrics) tag.textContent = '学情更新于 ' + d.coreMetrics.updatedAt;
-      }).catch(() => {});
+      })).catch(RequestScope.guard(null, () => {}));
     }
-    function refreshCourseSel(preferId) {
-      return API.course.my().then(list => {
+    function refreshCourseSel(preferId, onSelected) {
+      return API.course.my().then(RequestScope.guard(null, list => {
         myCourses = Array.isArray(list) ? list : [];
         courseSel.innerHTML = '';
         if (!myCourses.length) {
@@ -103,18 +103,21 @@
         API.setActiveCourse(target);
         courseSel.value = target;
         applySidebarCourse(target);
-        }).catch(() => {});
+        if (onSelected) onSelected();
+        })).catch(RequestScope.guard(null, () => {}));
     }
     // 首屏课程上下文 Promise：路由启动前必须等它（见 start.js），
     // 否则首次登录（localStorage 里还没有 activeCourseId）时各视图会误判为「未加入课程」。
     window.__courseReady = refreshCourseSel();
     courseSel.addEventListener('change', async () => {
+      const current = RequestScope.capture(null);
       if (!courseSel.value) return;
       const previousCourse = API.config.activeCourseId;
       const nextCourse = courseSel.value;
       if (window.StudentPractice && typeof StudentPractice.beforeCourseChange === 'function') {
         courseSel.disabled = true;
         const allowed = await StudentPractice.beforeCourseChange(nextCourse);
+        if (!current()) return;
         courseSel.disabled = false;
         if (!allowed) {
           courseSel.value = previousCourse;
@@ -148,11 +151,11 @@
             U.$('#jcGo', ov).addEventListener('click', () => {
               const code = U.$('#jcCode', ov).value.trim();
               if (!code) { Toast.warn('请输入邀请码'); return; }
-              API.course.join({ inviteCode: code }).then(r => {
+              API.course.join({ inviteCode: code }).then(RequestScope.guard(null, r => {
                 close();
                 Toast.ok(r.alreadyJoined ? '你已在该课程中' : '加入成功', r.name);
-                refreshCourseSel(r.courseId).then(() => refreshStudentViewsAfterCourseChange());
-              }).catch(err => Toast.error('加入失败', err && err.message || ''));
+                refreshCourseSel(r.courseId, refreshStudentViewsAfterCourseChange);
+              })).catch(RequestScope.guard(null, err => Toast.error('加入失败', err && err.message || '')));
             });
           }
         });
@@ -176,7 +179,7 @@
       const courseId = API.config.activeCourseId;
       if (!courseId) { b.style.display = 'none'; return; }
       API.student.alerts({})
-        .then(r => {
+        .then(RequestScope.guard(null, r => {
           if (API.config.activeCourseId !== courseId) return;   // 切课后丢弃旧结果
           const os = (r && r.openStats) || {};
           const n = (os.red || 0) + (os.yellow || 0);
@@ -186,13 +189,13 @@
           } else {
             b.style.display = 'none';
           }
-        })
-        .catch(() => {});
+        }))
+        .catch(RequestScope.guard(null, () => {}));
     };
     window.refreshAlertBadge();
   
     U.$('#msgBtn').addEventListener('click', () => {
-      API.student.messages().then(r => {
+      API.student.messages().then(RequestScope.guard(null, r => {
         const list = r.list || [];
         msgList = list;
         updateMsgBadge(list.filter(m => !m.read).length);
@@ -223,7 +226,7 @@
             });
           }
         });
-      });
+      }));
     });
 
     // 点击消息项 → 打开详情弹窗（含完整内容），未读则自动标记已读
@@ -245,15 +248,15 @@
         onMount() {
           if (m.read || !listEl) return;
           API.student.readMessage({ msgId: m.msgId })
-            .then(() => {
+            .then(RequestScope.guard(null, () => {
               m.read = true;
               listEl.classList.add('is-read');
               const badge = listEl.querySelector('.badge');
               if (badge) badge.remove();
               updateMsgBadge(msgList.filter(x => !x.read).length);
               if (window.refreshAlertBadge) window.refreshAlertBadge();
-            })
-            .catch(() => {});
+            }))
+            .catch(RequestScope.guard(null, () => {}));
         }
       });
     }

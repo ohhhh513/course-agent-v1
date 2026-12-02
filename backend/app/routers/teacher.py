@@ -188,7 +188,7 @@ def _get_class_info(db: Session, class_id: str):
     return class_name, students
 
 
-def _student_lp_stats(db: Session, user_ids: list) -> dict:
+def _student_lp_stats(db: Session, user_ids: list, course_id: str) -> dict:
     """给一批 user_id 返回 {user_id: {total, done, mastery_avg, doing_count}}"""
     if not user_ids:
         return {}
@@ -201,6 +201,7 @@ def _student_lp_stats(db: Session, user_ids: list) -> dict:
         func.sum(case((LearningPath.status == "doing", 1), else_=0)),
     ).filter(
         LearningPath.user_id.in_(user_ids),
+        LearningPath.course_id == course_id,
     ).group_by(LearningPath.user_id).all()
     return {
         r[0]: {"total": r[1] or 0, "done": r[2] or 0, "mastery": round(r[3] or 0, 1), "doing": r[4] or 0}
@@ -208,16 +209,17 @@ def _student_lp_stats(db: Session, user_ids: list) -> dict:
     }
 
 
-def _student_answer_stats(db: Session, user_ids: list) -> dict:
+def _student_answer_stats(db: Session, user_ids: list, course_id: str) -> dict:
     """返回 {user_id: {total, correct}}"""
     if not user_ids:
         return {}
-    rows = db.query(
-        AnswerRecord.user_id,
-        func.count(AnswerRecord.id),
-        func.sum(AnswerRecord.is_correct),
-    ).filter(AnswerRecord.user_id.in_(user_ids)).group_by(AnswerRecord.user_id).all()
-    return {r[0]: {"total": r[1] or 0, "correct": r[2] or 0} for r in rows}
+    from ..services.scoring import latest_answer_records
+    result = {}
+    for record in latest_answer_records(db, course_id=course_id, user_ids=user_ids):
+        stat = result.setdefault(record.user_id, {"total": 0, "correct": 0})
+        stat["total"] += 1
+        stat["correct"] += int(bool(record.is_correct))
+    return result
 
 
 # ========== 教师名下班级列表（全动态，供前端下拉框使用） ==========
@@ -242,8 +244,8 @@ def teacher_dashboard(
     """教学驾驶舱：按 X-Course-Id 课程成员实时计算；无学生则返回空结构（无占位待办）"""
     students = _course_students(db, course_id)
     student_ids = [s.user_id for s in students]
-    lp_stats = _student_lp_stats(db, student_ids)
-    ans_stats = _student_answer_stats(db, student_ids)
+    lp_stats = _student_lp_stats(db, student_ids, course_id)
+    ans_stats = _student_answer_stats(db, student_ids, course_id)
     # 预警查询条件：课程维（class_id 可能为空，故按学生列表过滤）
     active_alerts_all = db.query(Alert).filter(
         Alert.user_id.in_(student_ids) if student_ids else Alert.user_id.is_(None),
@@ -326,30 +328,11 @@ def teacher_dashboard(
     # kpRanking：只统计实际练习过该知识点题目的学生。
     # 先计算「学生 × 知识点」正确率，再对参与过该知识点练习的学生做非加权平均；
     # 没有任何答题记录的知识点不进入排行，避免未练习学生被当成 0 分拉低结果。
-    kp_answer_rows = db.query(
-        AnswerRecord.kp_id,
-        AnswerRecord.user_id,
-        func.count(AnswerRecord.id).label("total"),
-        func.sum(AnswerRecord.is_correct).label("correct"),
-    ).filter(
-        AnswerRecord.user_id.in_(student_ids),
-        AnswerRecord.kp_id.isnot(None),
-        AnswerRecord.kp_id != "",
-    ).group_by(
-        AnswerRecord.kp_id,
-        AnswerRecord.user_id,
-    ).all()
-
     kp_students = defaultdict(list)  # kp_id -> [{mastery, total}]
-    for row in kp_answer_rows:
-        total = int(row.total or 0)
-        if total <= 0:
-            continue
-        correct = int(row.correct or 0)
-        kp_students[row.kp_id].append({
-            "mastery": correct / total * 100,
-            "total": total,
-        })
+    from ..services.scoring import quiz_accuracy_by_kp
+    for sid in student_ids:
+        for kp_id, (rate, count) in quiz_accuracy_by_kp(db, sid, course_id=course_id).items():
+            kp_students[kp_id].append({"mastery": rate, "total": count})
 
     # 前端期望: [{ name, mastery, weakCount, students }]
     kp_ranking = []
@@ -552,13 +535,14 @@ def students(
 ):
     students = _course_students(db, course_id)
     student_ids = [s.user_id for s in students]
-    lp_stats = _student_lp_stats(db, student_ids)
-    ans_stats = _student_answer_stats(db, student_ids)
+    lp_stats = _student_lp_stats(db, student_ids, course_id)
+    ans_stats = _student_answer_stats(db, student_ids, course_id)
 
     alert_by_user = defaultdict(lambda: {"red": 0, "yellow": 0, "top": "green"})
     if student_ids:
         alert_rows = db.query(Alert.user_id, Alert.level, Alert.status).filter(
             Alert.user_id.in_(student_ids),
+            Alert.course_id == course_id,
             Alert.level.in_(("red", "yellow")),
             Alert.status.notin_(("closed", "ignored")),
         ).all()
@@ -619,7 +603,7 @@ def students(
             "alertYellow": a["yellow"],
             "lastActive": _fmt_last(last_by_user.get(s.user_id)),
             "answers": ans.get("total", 0),
-            "correctRate": round(ans.get("correct", 0) / ans.get("total", 0) * 100, 1) if ans.get("total", 0) else 0,
+            "correctRate": round(ans.get("correct", 0) / ans.get("total", 0) * 100, 1) if ans.get("total", 0) else None,
         })
 
     # 过滤 + 排序 + 分页
@@ -673,15 +657,10 @@ def heatmap(
 
     if show_mastery:
         # 知识点掌握热力图：基于 answer_records 的答题正确率
-        from ..routers.graph import _mastery_from_records
-        ans_rows = db.query(
-            AnswerRecord.user_id, AnswerRecord.kp_id,
-            func.count(AnswerRecord.id), func.sum(AnswerRecord.is_correct),
-        ).filter(
-            AnswerRecord.user_id.in_(student_ids),
-            AnswerRecord.kp_id.in_(kp_ids),
-        ).group_by(AnswerRecord.user_id, AnswerRecord.kp_id).all()
-        score_dict = {(r[0], r[1]): (r[3] / r[2] * 100) if r[2] else 0 for r in ans_rows}
+        from ..services.scoring import quiz_accuracy_by_kp
+        score_dict = {(sid, kp): rate for sid in student_ids
+                      for kp, (rate, _hits) in quiz_accuracy_by_kp(db, sid, course_id=course_id).items()
+                      if kp in kp_ids}
         # mask：有答题记录才显示；无记录 = 灰色
         started_mask = [
             [bool(score_dict.get((s.user_id, kp_id)) is not None) for kp_id in kp_ids]
@@ -855,11 +834,18 @@ def student_profile(
     if not stu:
         return fail("学生不存在", 404)
 
+    member = db.query(UserCourse.id).filter(UserCourse.user_id == user_id,
+                                             UserCourse.course_id == course_id,
+                                             UserCourse.role_in_course == "student").first()
+    if stu.role != "student" or not member:
+        return fail("该学生不属于当前课程", 404)
+
     lp_rows = db.query(LearningPath).filter(
         LearningPath.user_id == user_id,
         LearningPath.course_id == course_id,
     ).all()
-    ans_rows = db.query(AnswerRecord).filter(AnswerRecord.user_id == user_id).all()
+    ans_rows = db.query(AnswerRecord).filter(AnswerRecord.user_id == user_id,
+                                             AnswerRecord.course_id == course_id).all()
 
     total = len(lp_rows)
     done = [r for r in lp_rows if r.status == "done"]
@@ -867,7 +853,8 @@ def student_profile(
     completion = round(len(done) / total * 100, 1) if total else 0
     active = [r for r in lp_rows if (r.mastery or 0) > 0]
     mastery = round(sum(r.mastery or 0 for r in active) / len(active), 1) if active else 0
-    accuracy = round(sum(1 for a in ans_rows if a.is_correct) / len(ans_rows) * 100, 1) if ans_rows else 0
+    from ..services.scoring import overall_accuracy
+    accuracy = overall_accuracy(db, user_id, course_id)["accuracy"]
     goal = min(round(mastery / 80 * 100, 1), 100) if mastery else 0
 
     # 课程排名（按 mastery 均值，降序）—— 与驾驶舱学生列表/热力图/预警同源：课程成员（user_courses）
@@ -1145,7 +1132,7 @@ def review_alert(
             from ..services.alert_detector import (
                 ENGAGE_MIN, RED_BELOW, YELLOW_BELOW, TRIGGER, _suggestions,
             )
-            accuracy_info = quiz_accuracy_by_kp(db, alert.user_id).get(alert.kp_id)
+            accuracy_info = quiz_accuracy_by_kp(db, alert.user_id, course_id=course_id).get(alert.kp_id)
             if not accuracy_info or accuracy_info[1] < ENGAGE_MIN:
                 return fail("当前作答数据不足，不能重新确认为预警", 400)
             accuracy = accuracy_info[0]
@@ -1158,7 +1145,9 @@ def review_alert(
                 ensure_ascii=False,
             )
             alert.trigger = TRIGGER
-            alert.suggestions_json = _suggestions(db, alert.kp_id, alert.kp_name or alert.kp_id)
+            alert.suggestions_json = _suggestions(
+                db, alert.user_id, alert.course_id, alert.kp_id, alert.kp_name or alert.kp_id,
+            )
         # 确认只记录“已复核”，红黄等级仍由系统阈值决定并保持不变。
         alert.status = "reviewed"
     if req.note:
@@ -2003,13 +1992,6 @@ def draft_publish(
     row.payload_json = json.dumps(payload, ensure_ascii=False)
     db.commit()
 
-    # 新题立刻进 RAG 题库切片，保证后续「防抄对照」能覆盖到（原来是盲区）
-    try:
-        from ..agent_st.rag.ingest import ingest_question_bank
-        ingest_question_bank(course_id)
-    except Exception:  # noqa: BLE001  切片失败不影响发布结果
-        pass
-
     return ok({"draftId": draft_id, "qId": q_id, "kpId": kp_id, "kpIds": kp_ids})
 
 
@@ -2031,7 +2013,6 @@ def question_bank(
     user: User = Depends(get_current_user),
     course_id: str = Depends(get_current_course_id),
 ):
-    _purge_expired_questions(db, course_id)
     from ..models.question import Question
     q = db.query(Question).filter(
         Question.course_id == course_id,
@@ -2087,13 +2068,9 @@ def question_bank(
 
     # 批量算 correctRate（从 answer_records 聚合）
     q_ids = [x.q_id for x in all_items]
-    ar_cnt = db.query(AnswerRecord.q_id, func.count(AnswerRecord.id), func.sum(AnswerRecord.is_correct)).filter(
-        AnswerRecord.q_id.in_(q_ids),
-    ).group_by(AnswerRecord.q_id).all()
-    correct_rate_map = {}
-    for qid, total, correct in ar_cnt:
-        if total > 0:
-            correct_rate_map[qid] = round(correct / total * 100, 1)
+    from ..services.scoring import question_answer_stats
+    correct_rate_map = {qid: stats["accuracy"]
+                        for qid, stats in question_answer_stats(db, course_id, q_ids).items()}
 
     # 2026-09-24 题库管理排序（默认 default=DB 原顺序）：
     #   correctRate  — 按真实答题正确率（升序/降序由 dir 控制）
@@ -2254,7 +2231,7 @@ def update_question(
         q.options = json.dumps(packed["options"], ensure_ascii=False)
         q.answer = packed["stored_answer"]
     db.commit()
-    return ok({"qId": q_id, "updated": True})
+    return ok({"qId": q_id, "updated": True, "rag": {"status": "pending"}})
 
 
 @question_router.post("/review")
@@ -2262,19 +2239,20 @@ def review_questions(
     req: ReviewReq,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    course_id: str = Depends(get_current_course_id),
 ):
-    from ..models.question import Question
-    q_ids = req.qIds
-    if req.action in ("approve", "publish"):
-        db.query(Question).filter(Question.q_id.in_(q_ids)).update({"status": req.action})
-    elif req.action == "reject":
-        db.query(Question).filter(Question.q_id.in_(q_ids)).update({"status": "archived"})
+    if req.action not in ("approve", "publish", "reject"):
+        return fail("不支持的审核操作", 400)
+    questions = db.query(Question).filter(Question.q_id.in_(req.qIds), Question.course_id == course_id).all()
+    if len(questions) != len(set(req.qIds)):
+        return fail("包含不属于当前课程的题目，未执行审核", 400)
+    for question in questions:
+        question.status = {"approve": "approved", "publish": "published", "reject": "archived"}[req.action]
     db.commit()
-    return ok({"affected": len(q_ids), "action": req.action})
+    return ok({"affected": len(questions), "action": req.action, "rag": {"status": "pending"}})
 
 
 _RECYCLE_STATUS = "recycled"
-_RECYCLE_DAYS = 7
 
 
 def _options_with_right(options, answer: str, q_type: str):
@@ -2302,28 +2280,31 @@ def _recycle_started(question) -> datetime | None:
         return None
 
 
-def _hard_delete_question(db: Session, q_id: str):
+def _hard_delete_question(db: Session, question):
     from ..models.tag import QuestionTagLink
-    db.query(QuestionTagLink).filter(QuestionTagLink.q_id == q_id).delete(synchronize_session=False)
-    db.query(AnswerRecord).filter(AnswerRecord.q_id == q_id).delete(synchronize_session=False)
-    db.query(Question).filter(Question.q_id == q_id).delete(synchronize_session=False)
+    from ..services.question_retention import reference_reasons
+    reasons = reference_reasons(db, question)
+    if reasons:
+        raise ValueError("；".join(reasons))
+    db.query(QuestionTagLink).filter(QuestionTagLink.q_id == question.q_id).delete(synchronize_session=False)
+    db.delete(question)
 
 
-def _purge_expired_questions(db: Session, course_id: str | None = None) -> int:
-    """回收站中超过 7 天的题目连同其作答记录一并删除。"""
-    query = db.query(Question).filter(Question.status == _RECYCLE_STATUS)
-    if course_id:
-        query = query.filter(Question.course_id == course_id)
-    now = datetime.utcnow()
-    removed = 0
-    for question in query.all():
-        started = _recycle_started(question)
-        if started and now - started >= timedelta(days=_RECYCLE_DAYS):
-            _hard_delete_question(db, question.q_id)
-            removed += 1
-    if removed:
-        db.commit()
-    return removed
+@question_router.delete("/{q_id}/permanent")
+def permanently_remove_question(q_id: str, db: Session = Depends(get_db),
+                                user: User = Depends(get_current_user),
+                                course_id: str = Depends(get_current_course_id)):
+    from ..services.write_reservation import reserve_write
+    reserve_write(db)
+    question = db.query(Question).filter(Question.q_id == q_id, Question.course_id == course_id).first()
+    if not question or question.status != _RECYCLE_STATUS:
+        return fail("请先将题目下架到回收站", 400)
+    try:
+        _hard_delete_question(db, question)
+    except ValueError as exc:
+        return fail("保留归档，不能永久删除：" + str(exc), 409)
+    db.commit()
+    return ok({"qId": q_id, "permanentlyDeleted": True})
 
 
 @question_router.get("/recycle")
@@ -2332,8 +2313,7 @@ def recycle_bin(
     user: User = Depends(get_current_user),
     course_id: str = Depends(get_current_course_id),
 ):
-    """已下架题目。满 7 天未恢复则永久删除。"""
-    _purge_expired_questions(db, course_id)
+    """已下架题目；读取不清理历史。"""
     rows = db.query(Question).filter(
         Question.course_id == course_id,
         Question.status == _RECYCLE_STATUS,
@@ -2348,15 +2328,13 @@ def recycle_bin(
     items = []
     for question in rows:
         started = _recycle_started(question)
-        if not started:
-            continue
-        purge_at = started + timedelta(days=_RECYCLE_DAYS)
-        remain = purge_at - now
-        days_left = max(0, remain.days + (1 if remain.seconds or remain.microseconds else 0))
         kp_ids = _parse_kp_ids(getattr(question, "kp_ids", None))
         if question.kp_id and question.kp_id not in kp_ids:
             kp_ids.insert(0, question.kp_id)
+        from ..services.question_retention import reference_reasons
+        retention = reference_reasons(db, question)
         items.append({
+            "retentionReasons": retention, "canPermanentlyDelete": not retention,
             "qId": question.q_id,
             "stem": question.stem,
             "type": question.type,
@@ -2370,11 +2348,11 @@ def recycle_bin(
             "analysis": question.analysis or "",
             "hasImage": bool(question.has_image),
             "figureJson": loads(question.figure_json) if question.figure_json else None,
-            "deletedAt": started.strftime("%Y-%m-%d %H:%M"),
-            "purgeAt": purge_at.strftime("%Y-%m-%d %H:%M"),
-            "daysLeft": days_left,
+            "deletedAt": started.strftime("%Y-%m-%d %H:%M") if started else "",
+            "purgeAt": None,
+            "daysLeft": None,
         })
-    items.sort(key=lambda item: item["purgeAt"])
+    items.sort(key=lambda item: item["deletedAt"], reverse=True)
     return ok({"total": len(items), "list": items})
 
 
@@ -2405,7 +2383,7 @@ def remove_question(
     user: User = Depends(get_current_user),
     course_id: str = Depends(get_current_course_id),
 ):
-    """下架到回收站，7 天内可恢复，到期后永久删除。"""
+    """下架并保留历史，可明确恢复或清理无引用题目。"""
     question = db.query(Question).filter(
         Question.q_id == q_id,
         Question.course_id == course_id,
@@ -3170,7 +3148,6 @@ def create_course(
 # ========== 资源上传后的 RAG 切片（异步 + 进度可查） ==========
 # 切片需要调用远程 embedding，耗时可达数十秒，因此放后台任务执行，避免阻塞上传响应。
 # 状态存进程内存（当前为单进程原型；多进程/多实例部署需改用 DB 或 Redis）。
-_RAG_STATUS: dict = {}
 
 # 与 agent_st/rag/parsers 实际支持的解析器一致：json / pdf / ppt(pptx) / txt(md)
 _RAG_SUPPORTED_EXT = {".json", ".pdf", ".ppt", ".pptx", ".txt", ".md"}
@@ -3188,37 +3165,16 @@ def _rag_source_key(res_id: str, path) -> str:
     return f"{res_id}/{_P(path).name}"
 
 
-def _run_rag_ingest(
-    res_id: str, path, course_id: str | None = None,
-    chapter_id: str = "", kp_ids: list[str] | None = None,
-) -> None:
-    """后台任务：把上传的文件切片写入 rag.db（幂等，同 source 先删后写，限定课程）。
-
-    结构归属直接继承 `resources` 表的值（章 id + 多知识点），不做文本推断。
-    """
-    from ..agent_st.rag.ingest import ingest_path
-    _RAG_STATUS[res_id] = {"status": "running", "chunks": 0, "message": "正在切片并向量化…"}
-    try:
-        result = ingest_path(
-            path,
-            course_id=course_id,
-            source_key=_rag_source_key(res_id, path),
-            chapter_id=chapter_id or "",
-            kp_ids=kp_ids or [],
-        )
-        if result.get("ok"):
-            _RAG_STATUS[res_id] = {
-                "status": "done",
-                "chunks": int(result.get("chunks") or 0),
-                "message": "切片完成，已加入 AI 知识库",
-            }
-        else:
-            _RAG_STATUS[res_id] = {
-                "status": "failed", "chunks": 0,
-                "message": result.get("error") or "切片失败",
-            }
-    except Exception as exc:  # noqa: BLE001  后台任务失败不能影响上传结果
-        _RAG_STATUS[res_id] = {"status": "failed", "chunks": 0, "message": f"切片异常：{exc}"}
+def _run_rag_ingest(res_id: str, path, course_id: str | None = None,
+                    chapter_id: str = "", kp_ids: list[str] | None = None) -> None:
+    """Compatibility entry point; authoritative source metadata comes from the DB."""
+    from ..database import SessionLocal
+    from ..services.rag_sync import mark
+    if not course_id:
+        raise ValueError("索引必须指定课程")
+    with SessionLocal() as db:
+        mark(db, course_id, res_id)
+        db.commit()
 
 
 def _next_res_id(db: Session) -> str:
@@ -3311,6 +3267,8 @@ async def upload_resource(
     kp_list = _parse_kp_ids(kpIds)
     if kp_id and kp_id not in kp_list:
         kp_list.insert(0, kp_id)
+    if any(kid not in name_map for kid in kp_list):
+        return fail("知识点不属于当前课程", 400)
     primary_kp_id = kp_list[0] if kp_list else (kp_id or "")
     primary_kp = (kp or "").strip() or name_map.get(primary_kp_id, "")
     chapter_id = (chapterId or "").strip()
@@ -3383,6 +3341,8 @@ async def upload_resource(
     )
     try:
         db.add(r)
+        from ..services.learning_path import sync_res_count
+        sync_res_count(db, course_id=course_id, kp_ids=kp_list)
         db.commit()
     except Exception:
         db.rollback()
@@ -3392,17 +3352,9 @@ async def upload_resource(
         cleanup_empty_dirs(dest)
         raise
 
-    try:
-        from ..services.learning_path import sync_res_count
-        sync_res_count(db, kp_ids=[x for x in kp_list if x])
-        db.commit()
-    except Exception:
-        db.rollback()
-
     cover_url = generate_cover(res_id, title, rtype)
 
     if ext in _RAG_SUPPORTED_EXT:
-        background.add_task(_run_rag_ingest, res_id, preview_path or dest, course_id, chapter_id, kp_list)
         rag = {"supported": True, "status": "pending", "message": "已加入切片队列"}
     else:
         rag = {"supported": False, "status": "skipped",
@@ -3420,16 +3372,13 @@ async def upload_resource(
 
 
 @router.get("/resources/{res_id}/rag-status")
-def resource_rag_status(
-    res_id: str,
-    user=Depends(get_current_user),
-):
-    """查询该资源上传后的 RAG 切片进度（前端上传弹窗轮询用）"""
-    st = _RAG_STATUS.get(res_id)
-    if not st:
-        return ok({"status": "unknown", "chunks": 0,
-                   "message": "当前进程无该资源的切片记录（可能服务已重启）"})
-    return ok(st)
+def resource_rag_status(res_id: str, db: Session = Depends(get_db),
+                        user=Depends(get_current_user), course_id: str = Depends(get_current_course_id)):
+    from ..models.intervention import TeacherClassDashboard as Entry
+    from ..services.rag_sync import job_key
+    row = db.query(Entry).filter(Entry.data_type == "rag_sync", Entry.data_key == job_key(course_id, res_id)).first()
+    return ok(json.loads(row.data_json) if row else {"status": "unknown", "chunks": 0,
+                                                   "message": "尚无索引记录，可在索引维护中重建"})
 
 
 @router.put("/resources/{res_id}")
@@ -3475,6 +3424,8 @@ def update_resource(
 
     if "kp_ids" in norm:
         kp_list = _parse_kp_ids(norm.get("kp_ids"))
+        if any(kid not in name_map for kid in kp_list):
+            return fail("知识点不属于当前课程", 400)
         r.kp_ids = json.dumps(kp_list, ensure_ascii=False)
         r.kp_id = kp_list[0] if kp_list else ""
         r.kp = name_map.get(r.kp_id, "") if r.kp_id else ""
@@ -3483,7 +3434,10 @@ def update_resource(
         elif not kp_list and r.category == "knowledge":
             r.category = "other"
     elif "kp_id" in norm:
-        r.kp_id = str(norm.get("kp_id") or "").strip()
+        selected_kp = str(norm.get("kp_id") or "").strip()
+        if selected_kp and selected_kp not in name_map:
+            return fail("知识点不属于当前课程", 400)
+        r.kp_id = selected_kp
         r.kp_ids = json.dumps([r.kp_id] if r.kp_id else [], ensure_ascii=False)
         if "kp" in norm:
             r.kp = str(norm.get("kp") or "").strip()
@@ -3499,18 +3453,16 @@ def update_resource(
     if "category" in norm and norm["category"]:
         r.category = str(norm["category"])
 
-    db.commit()
-
     kp_after = _resource_kp_ids(r)
-    if set(kp_before) != set(kp_after):
-        try:
-            from ..services.learning_path import sync_res_count
-            sync_res_count(db, kp_ids=[x for x in kp_before + kp_after if x])
-            db.commit()
-        except Exception:
-            db.rollback()
+    try:
+        from ..services.learning_path import sync_res_count
+        sync_res_count(db, course_id=course_id, kp_ids=list(set(kp_before + kp_after)))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
-    return ok({"resId": res_id, "updated": True})
+    return ok({"resId": res_id, "updated": True, "rag": {"status": "pending", "message": "业务已保存，知识库索引正在同步"}})
 
 
 @router.delete("/resources/{res_id}")
@@ -3525,30 +3477,10 @@ def delete_resource(
     if not r:
         return fail("资源不存在", 404)
 
-    kp_id_before = r.kp_id
+    kp_ids_before = _resource_kp_ids(r)
 
-    # 删除文件：用统一映射反解磁盘路径（兼容新旧 URL 前缀）
-    # 历史 bug：这里曾写 BASE_DIR / url.lstrip("/")，而 url 前缀是 /assets/resources、
-    # 磁盘却在 resources/，反推必然失败且被 except 吞掉 → 文件删不掉、堆积成孤儿文件。
     src_path = url_to_path(r.url)
-    try:
-        preview_path = url_to_path(presentation_preview_url(r.url))
-        if preview_path:
-            preview_path.unlink(missing_ok=True)
-        if src_path and src_path.exists():
-            src_path.unlink()
-            # 自下而上清理空目录（resources/{course_id}/{res_id}/ 不留空壳）
-            cleanup_empty_dirs(src_path)
-    except Exception:
-        pass
-
-    # 删除封面
-    try:
-        c = COVERS_DIR / f"{res_id}.jpg"
-        if c.exists():
-            c.unlink()
-    except Exception:
-        pass
+    preview_path = url_to_path(presentation_preview_url(r.url))
 
     # 级联删除学生的学习进度记录，避免外键约束失败
     try:
@@ -3557,27 +3489,23 @@ def delete_resource(
         pass
 
     db.delete(r)
-    db.commit()
-
-    # 同步学习路径上的资源数
     try:
         from ..services.learning_path import sync_res_count
-        sync_res_count(db, kp_ids=[kp_id_before])
+        sync_res_count(db, course_id=course_id, kp_ids=kp_ids_before)
         db.commit()
     except Exception:
         db.rollback()
+        raise
 
-    # 清理进度记录，并从 RAG 库移除该资源的切片 —— 保持「磁盘文件 / 业务表 / 向量库」三者一致
-    # 按 `{res_id}/` 前缀删：不依赖 url 能否反解出路径，也不会误删同名文件的其它资源
-    _RAG_STATUS.pop(res_id, None)
-    rag_removed = None
-    try:
-        from ..agent_st.rag.store import ChunkStore
-        rag_removed = ChunkStore().delete_source_prefix(f"{res_id}/", course_id=course_id)
-    except Exception:
-        rag_removed = -1      # -1 = 清理失败，前端提示需人工核对
-
-    return ok({"resId": res_id, "ragChunksRemoved": rag_removed})
+    cleanup_failed = False
+    for path in (preview_path, src_path, COVERS_DIR / f"{res_id}.jpg"):
+        try:
+            if path:
+                path.unlink(missing_ok=True)
+        except OSError:
+            cleanup_failed = True
+    return ok({"resId": res_id, "fileCleanupPending": cleanup_failed,
+               "rag": {"status": "pending", "message": "业务已删除，索引正在同步；旧证据已停用"}})
 
 
 @router.get("/resources/kps")

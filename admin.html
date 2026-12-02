@@ -6,7 +6,7 @@
   <title>管理员 · 课程智能体系统</title>
   <link rel="stylesheet" href="assets/css/base.css?v=20261027-image-scroll">
   <link rel="stylesheet" href="assets/css/refresh.css?v=20261019-blue">
-  <link rel="stylesheet" href="assets/css/app.css?v=20261027-image-scroll">
+  <link rel="stylesheet" href="assets/css/app.css?v=20261110-admin-overview">
   <script src="assets/js/ui-enhancements.js" defer></script>
 </head>
 <body>
@@ -19,6 +19,7 @@
     <nav class="sidebar__nav">
       <div class="nav-group">
         <div class="nav-group__label">管理</div>
+        <button class="nav-item" data-view="overview" data-icon="chart"><span class="nav-item__text">运行总览</span></button>
         <button class="nav-item" data-view="assistant" data-icon="bot"><span class="nav-item__text">智能助手</span></button>
         <button class="nav-item" data-view="users" data-icon="users"><span class="nav-item__text">账号管理</span></button>
         <button class="nav-item" data-view="courses" data-icon="book"><span class="nav-item__text">课程管理</span></button>
@@ -98,6 +99,8 @@
       </section>
 
       <!-- 智能助手（平台治理流，复用 shared/agent-chat.js） -->
+      <section class="view" id="view-overview"><div id="overviewBody"></div></section>
+
       <section class="view" id="view-assistant"></section>
 
     </main>
@@ -105,17 +108,19 @@
 </div>
 
 <script src="assets/js/common.js?v=20261019-sidepane-full1"></script>
-<script src="assets/js/api.js?v=20261027-custom-skills"></script>
+<script src="assets/js/api.js?v=20261110-admin-overview"></script>
 <script src="assets/js/auth.js?v=20261022-avatar-name"></script>
 <script src="assets/js/shared/profile-center.js?v=20261016-avatar-sync"></script>
 <script src="assets/js/shared/skill-designer.js?v=20261027-image-scroll"></script>
 <script src="assets/js/shared/skill-manager.js?v=20261027-image-scroll"></script>
+<script src="assets/js/shared/request-scope.js"></script>
 <script src="assets/js/shared/agent-chat.js?v=20261027-image-scroll"></script>
   <script src="assets/js/shared/agent-ui.js?v=20261027-image-scroll"></script>
 <script src="assets/js/admin/views/classes.js?v=20261026-class-management"></script>
-<script src="assets/js/admin/views/users.js?v=20261026-class-management"></script>
-<script src="assets/js/admin/views/courses.js?v=20261015-edit-backdrop"></script>
+<script src="assets/js/admin/views/users.js?v=20261110-admin-overview"></script>
+<script src="assets/js/admin/views/courses.js?v=20261110-admin-overview"></script>
 <script src="assets/js/admin/views/assistant.js?v=20261027-custom-skills"></script>
-<script src="assets/js/admin/app.js?v=20261013-assistant-mark"></script>
+<script src="assets/js/admin/views/overview.js?v=20261110-admin-overview"></script>
+<script src="assets/js/admin/app.js?v=20261110-admin-overview"></script>
 </body>
 </html>

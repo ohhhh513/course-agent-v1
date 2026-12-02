@@ -29,7 +29,9 @@ window.API = (function () {
    * 只更新请求头来源并持久化；调用方负责在切换后刷新当前视图数据。
    */
   function setActiveCourse(courseId) {
-    config.activeCourseId = courseId || '';
+    const next = courseId || '';
+    if (next !== config.activeCourseId && window.RequestScope) RequestScope.courseChanged();
+    config.activeCourseId = next;
     try {
       const s = JSON.parse(localStorage.getItem('ca_session') || 'null') || {};
       s.activeCourseId = config.activeCourseId;
@@ -38,6 +40,30 @@ window.API = (function () {
   }
 
   /* ---------- 底层请求 ---------- */
+  function authenticatedFetch(url, options) {
+    const sentToken = config.token;
+    const sessionToken = () => {
+      try { return (JSON.parse(localStorage.getItem('ca_session') || 'null') || {}).token || ''; }
+      catch (_) { return ''; }
+    };
+    const sentSession = sessionToken();
+    return fetch(url, options).then(response => {
+      // A late 401 from a previous login must not sign out the new account.
+      if (response.status === 401 && config.token === sentToken && sessionToken() === sentSession) {
+        if (window.Auth && typeof window.Auth.expireSession === 'function') window.Auth.expireSession();
+        else {
+          config.token = 'Bearer <JWT>';
+          config.activeCourseId = '';
+          localStorage.removeItem('ca_session');
+          if (typeof location !== 'undefined' && !/(?:index|forgot)\.html$/.test(location.pathname)) {
+            location.href = 'index.html?reason=expired';
+          }
+        }
+      }
+      return response;
+    });
+  }
+
   function delay() {
     const [a, b] = config.latency;
     return a + Math.random() * (b - a);
@@ -70,7 +96,7 @@ window.API = (function () {
         : { 'Content-Type': 'application/json', Authorization: config.token };
       const courseId = (opts && opts.courseId) || config.activeCourseId;
       if (courseId) headers['X-Course-Id'] = courseId;
-      return fetch(url, {
+      return authenticatedFetch(url, {
         method,
         headers,
         body: isGet ? undefined : (isFormData ? payload : JSON.stringify(payload || {}))
@@ -122,7 +148,7 @@ window.API = (function () {
         ).toString();
         if (qs) url += '?' + qs;
       }
-      return fetch(url, {
+      return authenticatedFetch(url, {
         method,
         headers: Object.assign(
           { 'Content-Type': 'application/json', Authorization: config.token },
@@ -166,7 +192,7 @@ window.API = (function () {
     }
     const headers = { Authorization: config.token };
     if (config.activeCourseId) headers['X-Course-Id'] = config.activeCourseId;
-    return fetch(config.baseURL + path, { method: 'GET', headers }).then(async res => {
+    return authenticatedFetch(config.baseURL + path, { method: 'GET', headers }).then(async res => {
       if (!res.ok) {
         let message = '附件读取失败';
         try {
@@ -213,7 +239,7 @@ window.API = (function () {
     const isForm = (typeof FormData !== 'undefined') && (payload instanceof FormData);
     const headers = { Authorization: config.token, 'X-Course-Id': config.activeCourseId };
     if (!isForm) headers['Content-Type'] = 'application/json';
-    return fetch(url, {
+    return authenticatedFetch(url, {
       method: method || 'POST',
       headers: headers,
       body: isForm ? payload : JSON.stringify(payload || {}),
@@ -290,6 +316,8 @@ window.API = (function () {
      一、认证与公共
      ====================================================================== */
   const admin = {
+    /** GET /admin/overview  平台运行总览 */
+    overview: () => request('GET', '/admin/overview'),
     /** GET /admin/users  管理员列表账号 params: { role, keyword } */
     listUsers: (p) => request('GET', '/admin/users', p),
     /** POST /admin/users  创建教师/学生账号 */
@@ -414,14 +442,15 @@ window.API = (function () {
     }),
 
     /** POST /auth/logout  退出登录（mock 模式重置 token） */
-    logout: () => {
+    logout: () => request('POST', '/auth/logout', {}, () => ({ ok: true })).then(result => {
       config.token = 'Bearer <JWT>';
       try {
         const s = JSON.parse(localStorage.getItem('ca_session') || 'null') || {};
         delete s.token;
         localStorage.setItem('ca_session', JSON.stringify(s));
       } catch (e) {}
-    },
+      return result;
+    }),
 
     /** GET /auth/profile  获取当前登录用户信息（优先取本地会话） */
     profile: () => request('GET', '/auth/profile', {}, () => {
@@ -466,6 +495,9 @@ window.API = (function () {
     /** GET /student/dashboard  学习驾驶舱聚合数据 */
     dashboard: (p) => request('GET', '/student/dashboard', p, () => M().studentDashboard),
 
+    /** GET /student/starter-suggestion  新对话里可回车发送的一句草稿 */
+    starterSuggestion: () => request('GET', '/student/starter-suggestion'),
+
     /**
      * GET /student/study-duration  当天累计学习时长
      * 返回 { todaySeconds, todayMinutes, practiceSeconds, resourceSeconds }
@@ -496,7 +528,7 @@ window.API = (function () {
     /** GET /student/resource-stats  资源学习进度统计 */
     resourceStats: () => request('GET', '/student/resource-stats'),
 
-    /** GET /student/shares  驾驶舱前沿分享（今日或最近几篇） */
+    /** GET /student/shares  驾驶舱前沿分享。list 为今日（没有则全部近期），history 为今天之前的记录。 */
     shares: () => request('GET', '/student/shares'),
 
     /** POST /student/shares/{shareId}/read  记录打开一篇分享 */
@@ -555,6 +587,7 @@ window.API = (function () {
      四、AI 智能辅导与答疑
      ====================================================================== */
   const ai = {
+    revokeDrafts: (p) => request('POST', `/ai/messages/${encodeURIComponent(p.messageId)}/revoke-drafts`),
     /** GET /ai/sessions  历史会话列表 */
     sessions: (p) => request('GET', '/ai/sessions', p, () => ({ total: M().chatHistory.length, list: M().chatHistory })),
 

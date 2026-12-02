@@ -17,5 +17,5 @@
   initTopbar('index.html?role=admin');
 
   // 登录后默认打开智能助手；带页面锚点时仍支持直达对应功能。
-  Router.init('assistant');
+  Router.init('overview');
 })();

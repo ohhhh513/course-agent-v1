@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import struct
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.agent_st.agent.config import get_settings
@@ -73,10 +74,15 @@ class ChunkStore:
     # ------------------------------------------------------------------
     # 结构
     # ------------------------------------------------------------------
-    def _conn(self) -> sqlite3.Connection:
+    @contextmanager
+    def _conn(self):
         conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
         """建表 / 结构变更自动重建。
@@ -244,6 +250,26 @@ class ChunkStore:
             )
             conn.commit()
         return len(rows)
+
+    def replace_records(self, records, *, course_id, source_id=None, source_types=None):
+        """Publish a fully prepared index generation in one SQLite transaction."""
+        if not course_id or (not source_id and not source_types):
+            raise ValueError("replacement requires course and source")
+        if any(record.course_id != course_id for record in records):
+            raise ValueError("mixed-course replacement")
+        with self._conn() as conn:
+            if source_id:
+                conn.execute("DELETE FROM chunks WHERE course_id=? AND source_id=?", (course_id, source_id))
+            else:
+                placeholders = ",".join("?" for _ in source_types)
+                conn.execute(f"DELETE FROM chunks WHERE course_id=? AND source_type IN ({placeholders})",
+                             [course_id, *source_types])
+            conn.executemany("INSERT OR REPLACE INTO chunks (" + ",".join(_COLUMN_ORDER) + ") VALUES (" +
+                             ",".join("?" for _ in _COLUMN_ORDER) + ")", [
+                (r.chunk_id, r.text, r.source_type, r.source_id, r.course_id, r.chapter_id,
+                 r.kp_id, json.dumps(r.kp_ids), r.q_id, r.page_or_slide,
+                 json.dumps(r.extra, ensure_ascii=False), _pack(r.embedding), r.embedding_model) for r in records])
+        return len(records)
 
     def update_embeddings(self, pairs: list[tuple[str, list[float]]], model: str) -> int:
         if not pairs:

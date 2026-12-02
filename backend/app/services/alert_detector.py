@@ -55,12 +55,19 @@ def _level_of(mastery: float):
     return None
 
 
-def _suggestions(db: Session, kp_id: str, kp_name: str) -> str:
-    """该知识点的补救建议：只给靶向练习（目标是把做题正确率刷上来，不推荐资源）。"""
-    return json.dumps(
-        [{"type": "practice", "text": f"完成 5 道「{kp_name}」靶向练习", "kpId": kp_id}],
-        ensure_ascii=False,
-    )
+def _suggestions(db: Session, user_id: str, course_id: str, kp_id: str, kp_name: str, accuracy: dict | None = None) -> str:
+    """按这名学生的前置差距和提问习惯写一条建议，不再固定成 5 道题。"""
+    from .starter_suggestion import alert_advice
+
+    advice = alert_advice(db, user_id, course_id, kp_id, kp_name, accuracy)
+    if not advice.get("text"):
+        advice = {
+            "type": "practice",
+            "text": f"先订正「{kp_name}」里最近做错的题。",
+            "kpId": kp_id,
+            "kpName": kp_name,
+        }
+    return json.dumps([advice], ensure_ascii=False)
 
 
 def detect_alerts(db: Session, users=None) -> dict:
@@ -87,8 +94,8 @@ def detect_alerts(db: Session, users=None) -> dict:
     for u in users:
         # 该生每个知识点的「答题正确率」——统一口径（services/scoring：按题去重取最近一次）
         from .scoring import quiz_accuracy_by_kp
-        acc_map = {kp: acc for kp, (acc, n) in quiz_accuracy_by_kp(db, u.user_id).items()
-                   if n >= ENGAGE_MIN}
+        full_acc = quiz_accuracy_by_kp(db, u.user_id)
+        acc_map = {kp: acc for kp, (acc, n) in full_acc.items() if n >= ENGAGE_MIN}
         if not acc_map:
             continue
 
@@ -113,13 +120,13 @@ def detect_alerts(db: Session, users=None) -> dict:
                     {"current": mastery, "threshold": YELLOW_BELOW, "redBelow": RED_BELOW},
                     ensure_ascii=False,
                 )
-                sugs = _suggestions(db, kp, name)
                 # 课程归属取自知识点本身（GraphNode.course_id）。
                 # ⚠️ 历史上这里写死演示课 "C2026DS001"，而真实库里没有这门课，
                 # 建预警会直接外键失败（异常被上层吞掉 → 学生端/教师端预警永远是空的）。
                 kp_course_id = kp_course.get(kp)
                 if not kp_course_id:
                     continue
+                sugs = _suggestions(db, u.user_id, kp_course_id, kp, name, full_acc)
                 if row is None:
                     db.add(Alert(
                         alert_id="AL" + uuid.uuid4().hex[:10], course_id=kp_course_id,

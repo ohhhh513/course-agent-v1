@@ -71,6 +71,15 @@
   })();
 
   const ROLE_LABEL = { student: '学生', teacher: '教师', admin: '管理员' };
+  const loginReason = new URLSearchParams(location.search).get('reason');
+  if (loginReason === 'expired' || loginReason === 'password-changed') {
+    const notice = document.createElement('p');
+    notice.className = 'callout callout--warn';
+    notice.setAttribute('role', 'status');
+    notice.textContent = loginReason === 'password-changed'
+      ? '密码已修改，请使用新密码重新登录。' : '登录已失效，请重新登录。';
+    U.$('#loginForm').before(notice);
+  }
   const qRole = new URLSearchParams(location.search).get('role') || 'student';
   let role = ['teacher', 'admin', 'student'].includes(qRole) ? qRole : 'student';
   const seg = U.$('#roleSeg');
@@ -123,7 +132,7 @@
       const session = await Auth.login({ username, password, role });
       const realRole = (session && session.user && session.user.role) || role;
       if (realRole !== role) {
-        Auth.logout();
+        await Auth.logout();
         applyRole(realRole);
         errEl.textContent = `该账号是「${ROLE_LABEL[realRole]}」账号，已为你切换角色，请重新登录`;
         btn.disabled = false; btn.textContent = '登录';

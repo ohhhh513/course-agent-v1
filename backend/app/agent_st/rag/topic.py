@@ -111,14 +111,16 @@ def _kps_of_hit(hit: dict) -> list[str]:
     return out
 
 
-def vote_by_retrieval(course_id: str, query: str, top_k: int = VOTE_TOP_K) -> list[tuple[str, float]]:
+def vote_by_retrieval(course_id: str, query: str, top_k: int = VOTE_TOP_K,
+                      exclude_q_ids: set[str] | None = None) -> list[tuple[str, float]]:
     """按检索命中的切片对知识点投票，返回 `[(kp_id, score)]` 降序。
 
     只读 rag.db；`retrieve_chunks` 在 course_id 缺失时返回空集（fail-closed）。
     """
     from app.agent_st.rag.retrieve import retrieve_chunks
 
-    hits = retrieve_chunks(query=query, course_id=course_id or None, top_k=top_k)
+    hits = retrieve_chunks(query=query, course_id=course_id or None, top_k=top_k,
+                           exclude_q_ids=exclude_q_ids)
     votes: dict[str, float] = defaultdict(float)
     counts: dict[str, int] = defaultdict(int)
     for hit in hits:
@@ -129,9 +131,10 @@ def vote_by_retrieval(course_id: str, query: str, top_k: int = VOTE_TOP_K) -> li
     return sorted(votes.items(), key=lambda kv: (-kv[1], -counts[kv[0]]))
 
 
-def vote_pick(course_id: str, query: str, top_k: int = VOTE_TOP_K) -> list[str]:
+def vote_pick(course_id: str, query: str, top_k: int = VOTE_TOP_K,
+              exclude_q_ids: set[str] | None = None) -> list[str]:
     """投票选出知识点 id 列表（可为空 = 低置信）。"""
-    ranked = vote_by_retrieval(course_id, query, top_k=top_k)
+    ranked = vote_by_retrieval(course_id, query, top_k=top_k, exclude_q_ids=exclude_q_ids)
     if not ranked or ranked[0][1] < VOTE_MIN_SCORE:
         return []
     picked = [ranked[0][0]]
@@ -207,6 +210,7 @@ def resolve_topic(
     kp_id: str | None = None,
     chapter_id: str | None = None,
     q_id: str | None = None,
+    exclude_q_ids: set[str] | None = None,
 ) -> dict:
     """定位主题。
 
@@ -225,7 +229,7 @@ def resolve_topic(
         m = Q_ID_RE.search(query)
         if m:
             target_q = m.group(1).upper()
-    if target_q:
+    if target_q and target_q not in (exclude_q_ids or set()):
         item = get_question(course_id, target_q, include_answer=False)
         if item:
             kp_ids = [str(x) for x in (item.get("kp_ids") or []) if str(x).strip()]
@@ -291,9 +295,9 @@ def resolve_topic(
         return result
 
     # 8) RAG 投票兜底（自然语言长描述 / 术语表没有的说法）
-    picked = vote_pick(course_id, query)
+    picked = vote_pick(course_id, query, exclude_q_ids=exclude_q_ids)
     if picked:
-        ranked = dict(vote_by_retrieval(course_id, query))
+        ranked = dict(vote_by_retrieval(course_id, query, exclude_q_ids=exclude_q_ids))
         if _fill_from_kps(result, course_id, picked,
                           "rag_vote:" + ",".join(f"{k}={ranked.get(k, 0):.2f}" for k in picked)):
             return result

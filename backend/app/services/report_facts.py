@@ -22,7 +22,7 @@ from app.services.catalog_helpers import (
     not_share_type, question_kp_ids, resource_kp_ids, student_visible_source,
 )
 from app.services.resource_progress import row_key
-from app.services.scoring import SECONDARY_KP_WEIGHT
+from app.services.scoring import SECONDARY_KP_WEIGHT, score_weighted_records
 
 SHANGHAI = timezone(timedelta(hours=8))
 PASS_LINE = 60
@@ -211,18 +211,17 @@ def collect_report_facts(db, user, scope: ReportScope, *, personal=False):
     add("errors", "practice", "已有错误分类：" + ("；".join(f"{name} {count} 次" for name, count in error_types.most_common(5)) if error_types else "暂无可靠分类，不能凭作答结果推断粗心、态度、动机或心理原因。"))
 
     def accuracy_maps(latest):
-        numerator, denominator, counts = defaultdict(float), defaultdict(float), Counter()
+        by_user = defaultdict(list)
         for (uid, qid), row in latest.items():
             kps = related_by_q.get(qid, [])
-            for index, kp in enumerate(kps):
-                if kp not in selected_nodes:
-                    continue
-                weight = 1.0 if index == 0 else SECONDARY_KP_WEIGHT
-                key = (uid, kp)
-                denominator[key] += weight
-                numerator[key] += weight if row.is_correct else 0
-                counts[key] += 1
-        return {key: round(numerator[key] / weight * 100, 1) for key, weight in denominator.items()}, counts
+            if kps:
+                by_user[uid].append((qid, kps[0], kps, bool(row.is_correct), row.created_at))
+        values, counts = {}, Counter()
+        for uid, records in by_user.items():
+            for kp, stat in score_weighted_records(records).items():
+                if kp in selected_nodes and stat["rate"] is not None:
+                    values[(uid, kp)], counts[(uid, kp)] = stat["rate"], stat["hits"]
+        return values, counts
 
     quiz_now, _ = accuracy_maps(latest_now)
     quiz_period, kp_counts = accuracy_maps(latest_period)

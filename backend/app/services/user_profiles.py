@@ -109,7 +109,8 @@ def _remove_avatar(avatar_id: str) -> None:
 @event.listens_for(Session, "after_commit")
 def _remove_deleted_account_avatars(session):
     for avatar_id in session.info.pop("deleted_account_avatars", set()):
-        _remove_avatar(avatar_id)
+        from .action_transactions import after_commit
+        after_commit(session, lambda value=avatar_id: _remove_avatar(value))
 
 
 @event.listens_for(Session, "after_rollback")

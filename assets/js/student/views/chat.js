@@ -23,6 +23,7 @@ const Chat = AgentChatView.create({
   ],
   customSkills: 'student',
   recommended: () => Promise.resolve([]),
+  starterSuggestion: true,
 
   allowUpload: true,
 

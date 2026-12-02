@@ -27,8 +27,13 @@ from ..utils import loads, fmt_dt
 # 角色闸门：这两个前缀目前只服务教师端页面（学生页只调用 /student、/practice、
 # /graph、/ai、/course）。学生 token 访问一律 403；将来学生自助报告要另开
 # /student/reports/* 之类的前缀，不要把闸门直接摘掉。
+def _intervention_unavailable(user=Depends(require_teacher)):
+    """Keep legacy unscoped/placeholder handlers unreachable, including direct API calls."""
+    raise HTTPException(status_code=410, detail="教学干预暂未开放，请使用课程监测、预警和学情报告")
+
+
 intervention_router = APIRouter(prefix="/api/v1/intervention", tags=["教学干预"],
-                                dependencies=[Depends(require_teacher)])
+                                dependencies=[Depends(_intervention_unavailable)])
 report_router = APIRouter(prefix="/api/v1/report", tags=["学情报告"],
                           dependencies=[Depends(require_teacher)])
 

@@ -224,7 +224,8 @@ def delete_accounts(ctx: ToolContext, accounts=None):
                 attachment_ids = user_session_attachment_ids(db, user.user_id)
                 delete_user_cascade(db, user)
                 db.commit()
-                delete_chat_attachments(attachment_ids)
+                from app.services.action_transactions import after_commit
+                after_commit(db, lambda ids=attachment_ids: delete_chat_attachments(ids))
                 deleted += 1
                 deleted_users.append(row.get("username") or row.get("userId") or "")
             except Exception as e:  # noqa: BLE001 —— 单行失败不阻塞其余行
@@ -415,7 +416,8 @@ def delete_course(ctx: ToolContext, courseId: str = "", courseName: str = ""):
             return {"ok": False, "error": f"删除失败：{exc}"}
 
         # DB 已提交，再清磁盘与向量库；失败只留孤儿文件，不影响删除结果。
-        assets = purge_course_assets(cid, urls)
+        from app.services.action_transactions import after_commit
+        assets = after_commit(db, lambda: purge_course_assets(cid, urls))
 
         return {
             "ok": True,

@@ -69,6 +69,19 @@ class CreateUserReq(BaseModel):
     studentNo: str = ""
 
 
+@router.get("/overview")
+def admin_overview(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """平台运行总览：空转账号、空课、近期无作答、红色预警人数、索引与体检问题。"""
+    from ..services.admin_overview import platform_overview
+    from ..services.runtime_health import readiness
+    data = platform_overview(db)
+    data["runtime"] = readiness(db.get_bind())
+    return ok(data)
+
+
 @router.get("/users")
 def list_users(
     role: str = "",
@@ -695,54 +708,10 @@ def _load_admin_action(store, user_id: str, action_id: str):
 
 def _run_approved_admin_action(admin: User, action_id: str):
     """确认执行：参数以 tool_log 里落库的那份为准，回放带 approval_replay 标记。"""
-    from ..agent_st.agent.context import ToolContext
-    from ..agent_st.agent.registry import TOOLS, execute, tool_ok
-    from ..agent_st.agent.store import AgentStore
-
-    store = AgentStore(user_id=admin.user_id, course_id="")
-    message_id, action = _load_admin_action(store, admin.user_id, action_id)
-    status = str(action.get("status") or "pending")
-
-    if status == "executed":
-        return ok({"actionId": action_id, "status": "executed", "idempotent": True,
-                   "result": action.get("result") or {}})
-    if status == "rejected":
-        raise HTTPException(status_code=409, detail="该动作已被拒绝，不能再次执行")
-
-    tool = str(action.get("tool") or "")
-    spec = TOOLS.get(tool)
-    if spec is None:
-        raise HTTPException(status_code=400, detail=f"该动作引用的工具已不存在：{tool}")
-
-    ctx = ToolContext(
-        store=store,
-        flow_id=spec.flows[0] if spec.flows else "admin_ops",
-        extra={"role": (getattr(admin, "role", "") or "admin").strip()},
-        user_id=admin.user_id,
-    )
-    ctx.turn["approval_replay"] = True
-    result = execute(tool, dict(action.get("args") or {}), ctx)
-
-    if not tool_ok(result):
-        reason = ""
-        if isinstance(result, dict):
-            reason = result.get("error") or "；".join(result.get("errors") or []) or ""
-        raise HTTPException(status_code=400, detail=f"执行失败：{reason or '未知原因'}")
-
-    # 回传给前端的结果摘要：录入看 created/skipped，删号看 deleted/refused（都是服务端真实计数）
-    summary = {k: result.get(k) for k in ("created", "skipped", "failed", "createdUsers",
-                                          "deleted", "refused", "deletedUsers")
-               if isinstance(result, dict) and k in result}
-    store.set_action_status(message_id, action_id, "executed", result=summary)
-    created, removed = summary.get("created"), summary.get("deleted")
-    if isinstance(created, int):
-        message = f"已执行：成功创建 {created} 个账号"
-    elif isinstance(removed, int):
-        message = f"已执行：成功删除 {removed} 个账号"
-    else:
-        message = "已执行：该动作已完成"
-    return ok({"actionId": action_id, "status": "executed", "idempotent": False,
-               "tool": tool, "result": summary, "message": message})
+    from ..services.action_transactions import resolve_action
+    from ..database import engine
+    return ok(resolve_action(engine=engine, user_id=admin.user_id, role="admin",
+                             course_id="", action_id=action_id))
 
 
 @router.post("/agent/actions/{action_id}/approve")
@@ -760,16 +729,7 @@ def admin_agent_reject(
     admin: User = Depends(require_admin),
 ):
     """拒绝某个待批准动作：只改状态，不产生任何副作用。"""
-    from ..agent_st.agent.store import AgentStore
-
-    store = AgentStore(user_id=admin.user_id, course_id="")
-    message_id, action = _load_admin_action(store, admin.user_id, action_id)
-    status = str(action.get("status") or "pending")
-
-    if status == "rejected":
-        return ok({"actionId": action_id, "status": "rejected", "idempotent": True})
-    if status == "executed":
-        raise HTTPException(status_code=409, detail="该动作已执行，不能再拒绝")
-
-    store.set_action_status(message_id, action_id, "rejected")
-    return ok({"actionId": action_id, "status": "rejected", "idempotent": False})
+    from ..services.action_transactions import resolve_action
+    from ..database import engine
+    return ok(resolve_action(engine=engine, user_id=admin.user_id, role="admin",
+                             course_id="", action_id=action_id, approve=False))

@@ -123,6 +123,8 @@ def list_papers(db: Session = Depends(get_db), user=Depends(get_current_user),
 @router.post("")
 def create_paper(req: SavePaper, db: Session = Depends(get_db), user=Depends(get_current_user),
                  course_id: str = Depends(get_current_course_id)):
+    from app.services.write_reservation import reserve_write
+    reserve_write(db)
     return save(db, user, course_id, req)
 
 
@@ -181,6 +183,8 @@ def get_student_result(paper_id: str, student_id: str, db: Session = Depends(get
 @router.put("/{paper_id}")
 def update_paper(paper_id: str, req: SavePaper, db: Session = Depends(get_db),
                  user=Depends(get_current_user), course_id: str = Depends(get_current_course_id)):
+    from app.services.write_reservation import reserve_write
+    reserve_write(db)
     row, paper = own_paper(db, user, course_id, paper_id)
     return save(db, user, course_id, req, row, paper)
 
@@ -188,5 +192,7 @@ def update_paper(paper_id: str, req: SavePaper, db: Session = Depends(get_db),
 @router.post("/{paper_id}/publish")
 def publish_paper(paper_id: str, req: PublishPaper, db: Session = Depends(get_db),
                   user=Depends(get_current_user), course_id: str = Depends(get_current_course_id)):
+    from app.services.write_reservation import reserve_write
+    reserve_write(db)
     row, paper = own_paper(db, user, course_id, paper_id)
     return save(db, user, course_id, SavePaper(**{**paper, "publish": True, "revision": req.revision}), row, paper)

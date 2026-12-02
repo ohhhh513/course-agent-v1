@@ -19,11 +19,12 @@ class TrialStore(AgentStore):
 
     def add_message(self, session_id, role, content, tool_log=None):
         self.messages.append({"role": role, "content": content})
+        return len(self.messages)
 
     def history(self, session_id, limit=12):
         return deepcopy(self.messages[-limit:])
 
-    def set_last_tool_log(self, session_id, tool_log, draft_id=""):
+    def set_last_tool_log(self, session_id, tool_log, draft_id="", message_id=None):
         self.tool_log = deepcopy(tool_log)
 
 

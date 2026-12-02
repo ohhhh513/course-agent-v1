@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_with_resource_session
 from ..models.course import Course, unpack_course_code
 from ..models.user import User
 from ..models.user_course import UserCourse
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/v1/course", tags=["课程"])
 
 # 注意：/my 必须注册在 /{course_id} 之前，否则会被通配路由捕获
 @router.get("/my")
-def my_courses(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def my_courses(db: Session = Depends(get_db), user: User = Depends(get_current_user_with_resource_session)):
     """当前用户的课程列表（教师/学生通用，基于 user_courses 成员关系）"""
     rows = (
         db.query(UserCourse, Course)

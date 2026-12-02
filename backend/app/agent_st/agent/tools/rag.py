@@ -4,6 +4,7 @@ from app.agent_st.agent.config import get_settings
 from app.agent_st.agent.context import ToolContext
 from app.agent_st.agent.registry import tool
 from app.agent_st.rag.retrieve import retrieve_chunks as retrieve_impl
+from app.services.exam_visibility import for_tool_context, is_protected_hit
 
 DEFAULT_EXPLAIN = ["question_analysis", "textbook", "ppt", "transcript"]
 DEFAULT_GENERATE = ["question_stem", "question_analysis", "textbook"]
@@ -66,6 +67,7 @@ def retrieve_chunks(
     # 课程上下文是整个链路的隔离边界：缺失时不做「不过滤」兜底，
     # 直接返回空证据，让模型按 refuse_hint 诚实声明而不是混搜其它课程。
     course_id = (ctx.extra or {}).get("courseId") or ""
+    protected = for_tool_context(ctx)
     hits = retrieve_impl(
         query=query,
         course_id=course_id or None,
@@ -73,6 +75,8 @@ def retrieve_chunks(
         kp_ids=kps or None,
         source_types=types,
         top_k=top_k or settings.retrieve_top_k,
+        exclude_q_ids=protected,
+        role=(ctx.extra or {}).get("role") or "student",
     )
     this_call_empty = (not hits) or hits[0]["score"] < settings.min_retrieve_score
 
@@ -83,8 +87,18 @@ def retrieve_chunks(
     prev_hits = ctx.turn.get("retrieval_hits") or []
     if ctx.turn.get("retrieval_scope") != scope:
         prev_hits = []
+    from types import SimpleNamespace
+    from app.services.rag_sync import current_records
+    candidates = list(prev_hits) + list(hits)
+    valid = current_records([SimpleNamespace(**{
+        "source_type": hit.get("source_type", ""), "source_id": hit.get("source_id", ""),
+        "q_id": hit.get("q_id", ""), "extra": hit.get("extra") or {}, "hit": hit
+    }) for hit in candidates], course_id, role=(ctx.extra or {}).get("role") or "student") if course_id else []
     merged: dict[str, dict] = {}
-    for hit in list(prev_hits) + list(hits):
+    for item in valid:
+        hit = item.hit
+        if is_protected_hit(hit, protected):
+            continue
         key = str(hit.get("chunk_id"))
         if key in merged and merged[key]["score"] >= hit["score"]:
             continue

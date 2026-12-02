@@ -21,7 +21,7 @@
     _graph: null,             // 最近一次渲染用的图谱数据（面板关系 chips 复用）
     _cur: null,               // 当前选中节点
     meta: {
-      knowledge: { name: '知识图谱', desc: '将课程拆分为相互关联的知识点，精准构建前置 / 后置 / 并列 / 进阶逻辑关系，实现「前有根基，后有进阶，逐级推进」。', legend: [['前置关系', 'var(--rel-pre)'], ['进阶关系', 'var(--rel-advance)'], ['并列关系', 'var(--rel-parallel)']] }
+      knowledge: { name: '知识图谱', desc: '拖动查看局部，点击节点打开详情', legend: [['前置', 'var(--rel-pre)'], ['进阶', 'var(--rel-advance)'], ['并列', 'var(--rel-parallel)']] }
     },
 
     render() {
@@ -44,10 +44,11 @@
       <div class="card graph-card">
         ${toolbar}
         <div class="graph-layout">
-          <div class="graph-box" id="graphBox">
+          <div class="graph-stage">
+            <div class="graph-box" id="graphBox"></div>
             <div class="graph-legend">
               ${mt.legend.map(([n, c]) => `<div class="row"><i class="lg-line" style="border-color:${c}"></i><span>${n}</span></div>`).join('')}
-              <div class="row" style="margin-top:2px"><i class="lg-dot" style="background:var(--warn)"></i><span>◆ 边框 = 重难点</span></div>
+              <div class="row" style="margin-top:2px"><i class="lg-dot" style="background:var(--warn)"></i><span>重难点</span></div>
             </div>
           </div>
           <aside class="kp-side" id="kpPanel"></aside>
@@ -61,7 +62,7 @@
 
       this.paintSideEmpty();
 
-      API.graph.get({ type: 'knowledge' }).then(g => {
+      API.graph.get({ type: 'knowledge' }).then(RequestScope.guard(Router.current, g => {
         if (!el.classList.contains('is-active')) return;   // 竞态：视图已切走
         this._graph = g;
         // 教师布点快照：学生端拖拽会把落点坐标写回 g.nodes（见 charts.js 的「坐标不变量」），
@@ -69,18 +70,18 @@
         const basePos = g.nodes.map(n => ({ id: n.id, x: n.x, y: n.y }));
         const draw = () => Charts.graph('#graphBox', g, (node) => this.openNode(node, g));
         draw();
-        U.$('#graphReset').addEventListener('click', () => {
+        U.$('#graphReset').addEventListener('click', RequestScope.guard(Router.current, () => {
           basePos.forEach(p => { const n = g.nodes.find(x => x.id === p.id); if (n) { n.x = p.x; n.y = p.y; n.fixed = p.x != null; } });
           this.paintSideEmpty(); draw();
-        });
+        }));
 
         // 双击画布：取消节点选中（关闭右侧详情并取消强调）
-        U.$('#graphBox').addEventListener('dblclick', () => {
+        U.$('#graphBox').addEventListener('dblclick', RequestScope.guard(Router.current, () => {
           const inst = window.echarts && echarts.getInstanceByDom(U.$('#graphBox'));
           if (inst) inst.dispatchAction({ type: 'downplay' });
           this._cur = null;
           this.paintSideEmpty();
-        });
+        }));
 
         // 重难点清单：知识图谱取 isKey 节点，按掌握率升序（最需要补的在前）
         const keys = g.nodes.filter(n => n.isKey).sort((a, b) => a.mastery - b.mastery);
@@ -96,11 +97,11 @@
             ${v !== null ? `<div class="list__trail"><span class="badge ${U.levelBadge[lv]}">${v}%</span></div>` : ''}
           </div>`;
         }).join('') || R.empty('暂无数据');
-        U.$$('[data-node]', el).forEach(r => r.addEventListener('click', () => {
+        U.$$('[data-node]', el).forEach(r => r.addEventListener('click', RequestScope.guard(Router.current, () => {
           const n = g.nodes.find(x => x.id === r.dataset.node);
           this.openNode(n, g);
-        }));
-      });
+        })));
+      }));
     },
 
     /* ---------------- 右侧详情面板 ---------------- */
@@ -111,9 +112,9 @@
       this.sideTab = 'overview';
       box.innerHTML = `
         <div class="kp-side__empty">
-          <div style="font-size:31px;margin-bottom:10px">🧭</div>
-          <b style="color:var(--text-2);font-size:14px;display:block;margin-bottom:6px">知识点详情</b>
-          点击图上的知识点节点<br>查看解释、学情与前后置关系
+          <div class="kp-side__mark" aria-hidden="true"><i></i></div>
+          <b style="color:var(--text-2);font-size:14px;font-weight:600;display:block;margin-bottom:6px">知识点详情</b>
+          点选图中的节点<br>查看介绍、学情与前后关系
         </div>`;
     },
 
@@ -152,6 +153,8 @@
       <div class="kp-sec">
         <div class="kp-sec__t">学情概览</div>
         <p class="kp-row__t">我的</p>
+        <p class="fz-12 t-dim">答题正确率：${d.quizAccuracy == null ? '暂无作答' : d.quizAccuracy + '%'} · ${d.quizSampleCount || 0} 道不同题${d.quizSampleCount > 0 && d.quizSampleCount < 2 ? '（样本较少）' : ''}</p>
+        <p class="fz-11 t-dim">每题只取最近一次，主知识点权重 1，次要标签 0.3；资源进度继续单独参与原有综合指标。</p>
         <div class="kp-stats">
           <div class="kp-stat"><b>${num(d.completionRate, '%')}</b><span>学习完成度</span></div>
           <div class="kp-stat"><b style="color:${U.levelColor[lv]}">${num(d.masteryRate, '%')}</b><span>知识点掌握度</span></div>
@@ -245,23 +248,23 @@
           </div>` : ''}`;
 
       // Tab 切换
-      U.$$('.kp-tabs button', box).forEach(b => b.addEventListener('click', () => {
+      U.$$('.kp-tabs button', box).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
         this.sideTab = b.dataset.st;
         this.paintSide(d, rel);
-      }));
+      })));
       // 解释展开/收起（仅当内容确实超出折叠高度时才显示按钮）
       const more = U.$('#kpMore', box);
       const txt = U.$('#kpText', box);
       if (more && txt) {
         if (txt.scrollHeight - txt.clientHeight > 4) more.style.display = '';
         else txt.classList.remove('is-clamped');
-        more.addEventListener('click', () => {
+        more.addEventListener('click', RequestScope.guard(Router.current, () => {
           more.textContent = txt.classList.toggle('is-clamped') ? '展开' : '收起';
-        });
+        }));
       }
       // 底部动作
-      U.$('#dAsk', box).addEventListener('click', () => Chat.draft('请讲解「' + d.name + '」这个知识点'));
-      U.$('#dPractice', box).addEventListener('click', () => Router.go('practice'));
+      U.$('#dAsk', box).addEventListener('click', RequestScope.guard(Router.current, () => Chat.draft('请讲解「' + d.name + '」这个知识点')));
+      U.$('#dPractice', box).addEventListener('click', RequestScope.guard(Router.current, () => Router.go('practice')));
       // 资源点击（复用资源中心续看逻辑）
       U.$$('.res-link', box).forEach(el => {
         const res = {
@@ -271,30 +274,33 @@
         };
         el.style.cursor = res.url ? 'pointer' : 'default';
         if (!res.url) return;
-        el.addEventListener('click', () => {
-          API.student.resourceView({ resId: res.resId }).catch(() => {});
+        el.addEventListener('click', RequestScope.guard(Router.current, () => {
+          API.student.resourceView({ resId: res.resId }).catch(RequestScope.guard(Router.current, () => {}));
           if (window.ResourceView) ResourceView.openResource(res);
-        });
+        }));
       });
     },
 
     openNode(node, g) {
+      const latestRead = RequestScope.begin('graph-detail');
       // 知识图谱：右侧内嵌详情面板（真实学情来自 /graph/kp/{id}）
       this._cur = node.id;
       const rel = this._relOf(node, g);
       const panel = U.$('#kpPanel');
       if (panel) panel.innerHTML = '<div class="kp-side__empty">加载中…</div>';
-      API.graph.kpDetail({ kpId: node.id }).then(k => {
+      API.graph.kpDetail({ kpId: node.id }).then(RequestScope.guard(Router.current, k => {
+        if (!latestRead()) return;
         if (this._cur !== node.id) return;   // 竞态：期间点了别的节点
         const d = Object.assign({}, k, {
           name: node.name, masteryRate: node.mastery, difficulty: node.difficulty,
           isKey: node.isKey, hours: node.hours,
         });
         this.paintSide(d, rel);
-      }).catch(err => {
+      })).catch(RequestScope.guard(Router.current, err => {
+        if (!latestRead()) return;
         Toast.err('知识点详情加载失败', (err && err.message) || '请稍后重试');
         if (panel) panel.innerHTML = '<div class="kp-side__empty">详情加载失败，请重试</div>';
-      });
+      }));
     }
   };
 

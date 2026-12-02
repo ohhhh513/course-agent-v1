@@ -207,7 +207,12 @@ window.ProfileCenter = {
           const currentPassword = passwordForm.elements.currentPassword.value, password = passwordForm.elements.password.value;
           saving = true; lockFields();
           try {
-            await API.auth.changePassword({currentPassword, password});
+            const result = await API.auth.changePassword({currentPassword, password});
+            if (result && result.reauthenticate) {
+              passwordForm.reset();
+              Auth.expireSession('password-changed');
+              return true;
+            }
             if (!isCurrent()) return false;
             passwordForm.reset(); Toast.ok('密码已修改', '下次登录请使用新密码');
             return true;

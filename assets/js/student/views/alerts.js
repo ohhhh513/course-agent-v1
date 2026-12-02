@@ -58,12 +58,12 @@
         </div>
       </div>`;
 
-      U.$$('#alSeg button', el).forEach(b => b.addEventListener('click', () => {
+      U.$$('#alSeg button', el).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
         U.$$('#alSeg button', el).forEach(x => x.classList.toggle('is-active', x === b));
         this.level = b.dataset.l || 'all';
         this.loadAlerts();
-      }));
-      U.$('#alRefresh', el).addEventListener('click', () => this.load());
+      })));
+      U.$('#alRefresh', el).addEventListener('click', RequestScope.guard(Router.current, () => this.load()));
 
       this.load();
     },
@@ -94,11 +94,13 @@
     },
 
     loadAlerts() {
+      const latestRead = RequestScope.begin('alerts-list');
       const body = U.$('#alBody');
       if (!body) return;
       const isCurrent = this._isCurrent;
       body.innerHTML = `<div class="fz-12 t-dim" style="padding:16px">加载中…</div>`;
-      API.student.alerts({ level: this.level }).then(r => {
+      API.student.alerts({ level: this.level }).then(RequestScope.guard(Router.current, r => {
+        if (!latestRead()) return;
         if (!isCurrent()) return;
         const list = (r && r.list) || [];
         this._paintStats(r && r.stats, r && r.openStats);
@@ -108,10 +110,11 @@
             ? '当你在某个知识点上的作答正确率低于 60%（且至少作答过 2 道不同题）时，这里会出现提醒'
             : '换「全部」看看 —— 当前级别下暂时没有预警', 'checkCircle');
         this._bindCards(body);
-      }).catch(err => {
+      })).catch(RequestScope.guard(Router.current, err => {
+        if (!latestRead()) return;
         if (!isCurrent()) return;
         body.innerHTML = `<div class="empty">${icon('alert')}<b>预警加载失败</b><p>${U.esc((err && err.message) || '')}</p></div>`;
-      });
+      }));
     },
 
     _card(a) {
@@ -122,6 +125,11 @@
         open: '待处理', read: '已读', reviewed: '教师已复核', ignored: '教师已忽略', closed: '已解除',
       }[a.status] || a.status || '';
       const sugs = (a.suggestions || []).filter(s => s && s.text);
+      const sug = sugs[0] || null;
+      const actionType = (sug && sug.type) || 'practice';
+      const actionKp = (sug && sug.kpId) || a.kpId || '';
+      const actionName = (sug && sug.kpName) || a.kp || '';
+      const actionLabel = actionType === 'explain' ? '去问助手' : (actionType === 'resource' ? '去看材料' : '去练习');
       return `
       <div class="alert-card ${cardCls}" data-alert="${U.esc(a.alertId)}">
         <div class="alert-card__head">
@@ -142,38 +150,49 @@
           <span class="badge ${a.status === 'open' ? 'badge--danger' : 'badge--outline'}">${U.esc(statusText)}</span>
           ${a.trigger ? `<span class="fz-11 t-dim" title="${U.esc(a.trigger)}" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${U.esc(a.trigger)}</span>` : ''}
           <span class="spacer"></span>
-          ${a.kpId ? `<button class="btn btn--sm btn--primary" data-practice-kp="${U.esc(a.kpId)}" data-practice-name="${U.esc(a.kp || '')}">去练习</button>` : ''}
+          ${actionKp ? `<button class="btn btn--sm btn--primary" data-alert-action="${U.esc(actionType)}" data-practice-kp="${U.esc(actionKp)}" data-practice-name="${U.esc(actionName)}" data-ask="${sug ? U.esc(sug.text) : ''}">${actionLabel}</button>` : ''}
           ${a.status === 'open' ? `<button class="btn btn--sm btn--outline" data-read="${U.esc(a.alertId)}">标记已读</button>` : ''}
         </div>
       </div>`;
     },
 
     _bindCards(root) {
-      U.$$('[data-read]', root).forEach(b => b.addEventListener('click', () => {
+      U.$$('[data-read]', root).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
         b.disabled = true;
-        API.student.readAlert({ alertId: b.dataset.read }).then(() => {
+        API.student.readAlert({ alertId: b.dataset.read }).then(RequestScope.guard(Router.current, () => {
           Toast.ok('已标记为已读');
           this.loadAlerts();
           if (window.refreshAlertBadge) window.refreshAlertBadge();
-        }).catch(err => {
+        })).catch(RequestScope.guard(Router.current, err => {
           b.disabled = false;
           Toast.err('标记失败', (err && err.message) || '');
-        });
-      }));
-      // 建议里的「去练习」：带上知识点进练习页，自动按该知识点组卷（与薄弱点下钻同一机制）
-      U.$$('[data-practice-kp]', root).forEach(b => b.addEventListener('click', () => {
+        }));
+      })));
+      // 建议按钮跟着这条建议走：讲解去助手，材料去资源，其余去练习。
+      U.$$('[data-alert-action]', root).forEach(b => b.addEventListener('click', RequestScope.guard(Router.current, () => {
+        const kind = b.dataset.alertAction || 'practice';
+        const kpName = b.dataset.practiceName || '';
+        if (kind === 'explain' && typeof Chat !== 'undefined' && Chat.draft) {
+          Chat.draft(b.dataset.ask || (kpName ? `请帮我讲清「${kpName}」` : ''));
+          return;
+        }
+        if (kind === 'resource' && typeof ResourceView !== 'undefined') {
+          ResourceView._pendingKp = kpName;
+          Router.go('resource');
+          return;
+        }
         if (typeof Practice !== 'undefined') {
-          Practice._pendingTarget = { kpId: b.dataset.practiceKp, kpName: b.dataset.practiceName || '' };
+          Practice._pendingTarget = { kpId: b.dataset.practiceKp, kpName: kpName };
         }
         Router.go('practice');
-      }));
+      })));
     },
 
     loadMessages() {
       const box = U.$('#alMsgList');
       if (!box) return;
       const isCurrent = this._isCurrent;
-      API.student.messages().then(r => {
+      API.student.messages().then(RequestScope.guard(Router.current, r => {
         if (!isCurrent()) return;
         const list = (r && r.list) || [];
         this._msgs = list;
@@ -189,7 +208,7 @@
               <p class="fz-11 t-dim">${U.esc(m.fromName || m.from || '系统')} · ${U.esc(m.time || '')}</p>
             </div>
           </div>`).join('') : R.empty('暂无提醒', '教师私信与系统通知会出现在这里', 'message');
-        U.$$('[data-msg]', box).forEach(el => el.addEventListener('click', () => {
+        U.$$('[data-msg]', box).forEach(el => el.addEventListener('click', RequestScope.guard(Router.current, () => {
           const m = this._msgs[+el.dataset.msg];
           if (!m) return;
           Modal.open({
@@ -201,17 +220,17 @@
             footer: '<button class="btn" data-close>关闭</button>',
           });
           if (!m.read) {
-            API.student.readMessage({ msgId: m.msgId }).then(() => {
+            API.student.readMessage({ msgId: m.msgId }).then(RequestScope.guard(Router.current, () => {
               m.read = true;
               this.loadMessages();
               if (window.refreshMsgBadge) window.refreshMsgBadge();
-            }).catch(() => {});
+            })).catch(RequestScope.guard(Router.current, () => {}));
           }
-        }));
-      }).catch(() => {
+        })));
+      })).catch(RequestScope.guard(Router.current, () => {
         if (!isCurrent()) return;
         box.innerHTML = R.empty('提醒加载失败', '', 'alert');
-      });
+      }));
     },
   };
 

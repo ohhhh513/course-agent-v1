@@ -17,6 +17,7 @@ from ..middleware.auth import get_current_user, get_current_user_optional
 from ..dependencies import get_current_course_id
 from ..schemas.common import ok
 from ..services.catalog_helpers import question_kp_clause
+from ..services.exam_visibility import for_user as protected_for_user
 
 router = APIRouter(prefix="/api/v1/graph", tags=["图谱"])
 
@@ -87,9 +88,9 @@ def get_graph(
 
     # ---------- 预计算：每个 knowledge 节点的真实掌握率 ----------
     # 同时融合答题正确率与资源学习进度
-    kp_mastery = _mastery_for_user(uid, db) if uid else {}
+    kp_mastery = _mastery_for_user(uid, db, courseId) if uid else {}
     # 仅答题正确率 + 是否有作答记录：用于判定节点状态（categories 下标）
-    kp_quiz = _quiz_mastery_for_user(uid, db) if uid else {}
+    kp_quiz = _quiz_mastery_for_user(uid, db, courseId) if uid else {}
     kp_has_quiz = set(kp_quiz.keys())
 
     # ---------- 预计算：每个 knowledge 节点的错误统计（供 problem 图谱用） ----------
@@ -146,6 +147,8 @@ def get_graph(
             d.update({
                 "chapter": n.chapter,
                 "mastery": kp_mastery.get(n.id, 0),
+                "quizMastery": kp_quiz.get(n.id),
+                "quizAnswered": n.id in kp_has_quiz,
                 # 节点状态配色：按该生真实学习状态落 0~4（已掌握/学习中/待加强/未开始/薄弱预警）
                 "category": (
                     _knowledge_state_category(
@@ -203,11 +206,12 @@ def kp_detail(
 ):
     """知识点详情 — 动态数值从学习记录/题库/资源表实时计算"""
     uid = user.user_id if user else None
+    protected = protected_for_user(db, user, course_id) if user else set()
 
     # 课程结构信息优先读取 KpDetail；缺失则从 GraphNode 兜底
-    kp = db.query(KpDetail).filter(KpDetail.kp_id == kp_id).first()
+    kp = db.query(KpDetail).filter(KpDetail.kp_id == kp_id, KpDetail.course_id == course_id).first()
     node = db.query(GraphNode).filter(
-        GraphNode.id == kp_id, GraphNode.graph_type == "knowledge"
+        GraphNode.id == kp_id, GraphNode.graph_type == "knowledge", GraphNode.course_id == course_id
     ).first()
     if not kp and not node:
         return ok({})
@@ -218,43 +222,12 @@ def kp_detail(
         except: return default or []
 
     # ---------- 真实数值计算 ----------
-    # 个人掌握率
-    personal_mastery = 0
-    if uid:
-        ans = db.query(
-            func.count(AnswerRecord.id),
-            func.sum(AnswerRecord.is_correct),
-        ).filter(
-            AnswerRecord.user_id == uid,
-            AnswerRecord.kp_id == kp_id,
-        ).first()
-        total, correct = ans or (0, 0)
-        if total:
-            personal_mastery = round((correct or 0) / total * 100, 1)
-        else:
-            lp = db.query(LearningPath.mastery).filter(
-                LearningPath.user_id == uid,
-                LearningPath.kp_id == kp_id,
-            ).first()
-            if lp and lp[0] is not None:
-                personal_mastery = round(lp[0], 1)
-
-    # 个人掌握率：融合答题正确率与资源进度
-    if uid:
-        personal_mastery = _mastery_for_user(uid, db).get(kp_id, personal_mastery)
-
-    # 班级平均掌握率
-    class_avg = 0
-    class_rows = db.query(
-        AnswerRecord.user_id,
-        func.sum(AnswerRecord.is_correct),
-        func.count(AnswerRecord.id),
-    ).filter(
-        AnswerRecord.kp_id == kp_id,
-    ).group_by(AnswerRecord.user_id).all()
-    if class_rows:
-        user_rates = [(c or 0) / t * 100 for _, c, t in class_rows if t]
-        class_avg = round(sum(user_rates) / len(user_rates), 1) if user_rates else 0
+    from ..services.scoring import quiz_accuracy_by_kp
+    personal_mastery = _mastery_for_user(uid, db, course_id).get(kp_id, 0) if uid else 0
+    quiz = quiz_accuracy_by_kp(db, uid, course_id=course_id).get(kp_id) if uid else None
+    from ..services.kp_stats import course_student_ids
+    class_rates = [hit[0] for sid in course_student_ids(db, course_id)
+                   if (hit := quiz_accuracy_by_kp(db, sid, course_id=course_id).get(kp_id)) is not None]
 
     # 完成率：从学习路径状态计算
     completion_rate = 0
@@ -271,8 +244,10 @@ def kp_detail(
     # 否则「自己没题、只被别的题挂标签」的子知识点会显示"题库 0 题"，
     # 但学生点靶向练习又能抽到题（甚至它的预警就是这么来的），前后矛盾。
     question_count = db.query(Question).filter(
+        Question.course_id == course_id,
         Question.status == "published",
         question_kp_clause(Question, [kp_id]),
+        Question.q_id.notin_(protected),
     ).count()
     wrong_count = 0
     if uid:
@@ -316,8 +291,13 @@ def kp_detail(
     video_res_ids = [r["resId"] for r in resources if r.get("type") == "video"]
     study_seconds = kp_study_seconds(db, uid, kp_id, video_res_ids) if uid else 0
     course_stats = kp_course_stats(db, course_id, kp_id, video_res_ids)
+    class_avg = course_stats["courseAvgMastery"]
     extra = {
         "studyMinutes": round(study_seconds / 60, 1),
+        "quizAccuracy": quiz[0] if quiz else None,
+        "quizSampleCount": quiz[1] if quiz else 0,
+        "classQuizAccuracy": round(sum(class_rates) / len(class_rates), 1) if class_rates else None,
+        "classQuizStudentCount": len(class_rates),
         **course_stats,
     }
 
@@ -334,7 +314,8 @@ def kp_detail(
             "resources": resources or _parse(kp.resources, []),
             "questionCount": question_count,
             "wrongCount": wrong_count,
-            "relatedProblems": _parse(kp.related_problems, []),
+            "relatedProblems": [item for item in _parse(kp.related_problems, [])
+                                if not any(qid in json.dumps(item, ensure_ascii=False) for qid in protected)],
             **extra,
         })
 
@@ -355,20 +336,10 @@ def kp_detail(
     })
 
 
-def _mastery_from_records(user_id: str, db: Session):
-    """从 answer_records 计算每个知识点的真实掌握率。"""
-    ans_rows = db.query(
-        AnswerRecord.kp_id,
-        func.count(AnswerRecord.id),
-        func.sum(AnswerRecord.is_correct),
-    ).filter(
-        AnswerRecord.user_id == user_id,
-        AnswerRecord.kp_id.isnot(None),
-    ).group_by(AnswerRecord.kp_id).all()
-    return {
-        kp_id: round((correct or 0) / total * 100, 1)
-        for kp_id, total, correct in ans_rows if total
-    }
+def _mastery_from_records(user_id: str, db: Session, course_id: str | None = None):
+    """Compatibility entry point; question deduplication and multi-KP weights live in scoring."""
+    from ..services.scoring import quiz_accuracy_by_kp
+    return {kp: rate for kp, (rate, _hits) in quiz_accuracy_by_kp(db, user_id, course_id=course_id).items()}
 
 
 def _resource_mastery(user_id: str, db: Session):
@@ -391,7 +362,7 @@ def _resource_mastery(user_id: str, db: Session):
     }
 
 
-def _mastery_for_user(user_id: str, db: Session):
+def _mastery_for_user(user_id: str, db: Session, course_id: str | None = None):
     """综合掌握率 = 每知识点 max(答题正确率[按题去重], 资源学习完成率)。
 
     以「答题正确率」为主，资源进度作为兜底（看完的视频/文档也算掌握）。
@@ -399,16 +370,16 @@ def _mastery_for_user(user_id: str, db: Session):
     算法已集中到 services/kp_stats.mastery_by_kp，供学生/教师多入口复用同一口径。
     """
     from ..services.kp_stats import mastery_by_kp
-    return mastery_by_kp(db, user_id)
+    return mastery_by_kp(db, user_id, course_id)
 
 
-def _quiz_mastery_for_user(user_id: str, db: Session):
+def _quiz_mastery_for_user(user_id: str, db: Session, course_id: str | None = None):
     """按知识点聚合用户的答题正确率（题库导入后使用）。
 
     当前题库尚未导入，因此该接口自然返回空或全 0；后续只需保证
     answer_records 有数据即可自动生效，无需修改此处逻辑。
     """
-    return _mastery_from_records(user_id, db)
+    return _mastery_from_records(user_id, db, course_id)
 
 
 def _status_from_mastery(mastery: float) -> str:
@@ -471,8 +442,8 @@ def _ensure_learning_path(user_id: str, course_id: str, db: Session):
     """
     from ..services.learning_path import sync_user
 
-    mastery_map = _mastery_for_user(user_id, db)
-    quiz_map = _quiz_mastery_for_user(user_id, db)
+    mastery_map = _mastery_for_user(user_id, db, course_id)
+    quiz_map = _quiz_mastery_for_user(user_id, db, course_id)
     has_quiz = set(quiz_map.keys())
 
     def state_of(kp_id: str):
@@ -498,8 +469,8 @@ def learning_path(
     ).order_by(LearningPath.step.asc()).all()
 
     # 同步刷新：资源进度/答题记录变化后，已有 LP 的 mastery/status 可能已过时
-    mastery_map = _mastery_for_user(user.user_id, db)
-    quiz_map = _quiz_mastery_for_user(user.user_id, db)
+    mastery_map = _mastery_for_user(user.user_id, db, courseId)
+    quiz_map = _quiz_mastery_for_user(user.user_id, db, courseId)
     has_quiz = set(quiz_map.keys())
     # 资源数：以 resources 表为准实时统计。
     # learning_paths.res_count 只是派生缓存——历史上仅在教师端上传/删除资源时同步，

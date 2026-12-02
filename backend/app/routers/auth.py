@@ -1,7 +1,7 @@
 """
 认证相关接口: /auth/*
 """
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -9,7 +9,12 @@ from datetime import date
 
 from ..database import get_db
 from ..models.user import User, TeacherClass
-from ..middleware.auth import hash_password, verify_password, create_jwt, get_current_user
+from ..middleware.auth import (
+    hash_password, verify_password, create_jwt, get_current_user,
+    get_current_user_with_resource_session, set_resource_session, RESOURCE_SESSION_COOKIE,
+    decode_jwt, _extract_token,
+)
+from ..services.auth_sessions import revoke_current_token, token_user
 from ..schemas.common import ok, fail
 from ..services.user_profiles import MAX_AVATAR_BYTES, find_avatar, normalize_avatar, save_profile, user_profile_dict
 
@@ -58,11 +63,11 @@ def _change_password(db: Session, user: User, current: str, password: str):
         db.rollback()
         raise HTTPException(409, "密码已发生变化，请重新输入当前密码")
     db.commit()
-    return ok({"ok": True})
+    return ok({"ok": True, "reauthenticate": True})
 
 
 @router.post("/login")
-def login(req: LoginReq, db: Session = Depends(get_db)):
+def login(req: LoginReq, request: Request, response: Response, db: Session = Depends(get_db)):
     """账号密码登录，返回 JWT + 用户信息"""
     user = db.query(User).filter(User.username == req.username).first()
     if not user:
@@ -70,7 +75,7 @@ def login(req: LoginReq, db: Session = Depends(get_db)):
     if not verify_password(req.password, user.password):
         return fail("密码错误，请重试", 401)
     # 签发 JWT
-    token = create_jwt(user.user_id, user.role)
+    token = create_jwt(user.user_id, user.role, password_hash=user.password)
     # 学生登录即打卡：记录今天为学习/签到日（幂等，重复登录不重复计）
     if user.role == "student":
         from ..models.checkin import StudyCheckin
@@ -82,6 +87,7 @@ def login(req: LoginReq, db: Session = Depends(get_db)):
             db.add(StudyCheckin(user_id=user.user_id, day=_today, kind="login"))
             db.commit()
     user_dict = _add_classes(db, user, user_profile_dict(db, user))
+    set_resource_session(response, request, token)
     return ok({"token": token, "user": user_dict})
 
 
@@ -108,7 +114,7 @@ def change_password(req: PasswordChangeReq, db: Session = Depends(get_db), user:
 @router.get("/profile")
 def profile(
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user_with_resource_session),
 ):
     """获取当前登录用户信息"""
     return ok(_add_classes(db, user, user_profile_dict(db, user)))
@@ -135,6 +141,11 @@ def read_avatar(avatar_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/logout")
-def logout():
-    """退出登录（后端端可做 token 黑名单，原型仅返回成功）"""
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    """Revoke this token, then clear media authentication; repeated/expired logout is safe."""
+    token = _extract_token(request) or request.cookies.get(RESOURCE_SESSION_COOKIE)
+    payload = decode_jwt(token) if token else None
+    if token_user(db, payload) is not None:
+        revoke_current_token(db, payload)
+    response.delete_cookie(RESOURCE_SESSION_COOKIE, path="/", httponly=True, samesite="lax")
     return ok({"ok": True})

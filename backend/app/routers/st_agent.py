@@ -30,6 +30,44 @@ router = APIRouter(prefix="/api/v1/agent", tags=["智能体状态"])
 require_ingest_role = require_role("teacher", "admin")
 
 
+@router.get("/ingest/sync-status")
+def sync_status(db: Session = Depends(get_db), _role=Depends(require_ingest_role),
+                course_id: str = Depends(get_current_course_id)):
+    import json
+    from ..models.intervention import TeacherClassDashboard as Entry
+    rows = db.query(Entry).filter(Entry.data_type == "rag_sync").all()
+    return ok({"jobs": [data for row in rows
+                        if (data := json.loads(row.data_json)).get("courseId") == course_id]})
+
+
+@router.post("/ingest/retry")
+def retry_sync(db: Session = Depends(get_db), _role=Depends(require_ingest_role),
+               course_id: str = Depends(get_current_course_id)):
+    import json
+    from ..models.intervention import TeacherClassDashboard as Entry
+    from ..services.rag_sync import mark
+    sources = [data["source"] for row in db.query(Entry).filter(Entry.data_type == "rag_sync").all()
+               if (data := json.loads(row.data_json)).get("courseId") == course_id
+               and data.get("status") in ("pending", "failed")]
+    # Reuse the installed outbox scheduler; retries survive process restarts.
+    for source in sources:
+        mark(db, course_id, source)
+    db.commit()
+    return ok({"queued": len(sources), "message": "已重新排队，可在索引状态中查看结果"})
+
+
+@router.post("/ingest/rebuild")
+def rebuild_sync(db: Session = Depends(get_db), _role=Depends(require_ingest_role),
+                 course_id: str = Depends(get_current_course_id)):
+    from ..models.course import Resource
+    from ..services.rag_sync import mark
+    sources = ["bank"] + [rid for (rid,) in db.query(Resource.res_id).filter(Resource.course_id == course_id).all()]
+    for source in sources:
+        mark(db, course_id, source)
+    db.commit()
+    return ok({"queued": len(sources), "message": "已排队重建当前课程知识库"})
+
+
 @router.get("/status")
 def agent_status(
     db: Session = Depends(get_db),
@@ -38,8 +76,11 @@ def agent_status(
     from ..agent_st.agent.llm import chat_available
     from ..agent_st.rag.embed import active_model_name
 
+    from ..services.runtime_health import agent_runtime
+    runtime = agent_runtime()
     live = chat_available()
     return ok({
+        "runtime": runtime,
         "mode": "live" if live else "demo",
         "model": settings.LLM_MODEL,
         "embeddingModel": active_model_name(),
@@ -162,49 +203,11 @@ def approve_action(
       让写工具知道「构思/查重已在原轮校验过，本次只做结构校验与写入」；
     - 重复确认是幂等的：状态已是 executed 时直接返回上次结果，不再写一次。
     """
-    from ..agent_st.agent.context import ToolContext
-    from ..agent_st.agent.registry import TOOLS, execute, tool_ok
-    from ..agent_st.agent.store import AgentStore
-
-    store = AgentStore(user_id=user.user_id, course_id=course_id)
-    message_id, action = _load_action(store, user.user_id, course_id, action_id)
-    status = str(action.get("status") or "pending")
-
-    if status == "executed":
-        return ok({"actionId": action_id, "status": "executed", "idempotent": True,
-                   "result": action.get("result") or {}})
-    if status == "rejected":
-        raise HTTPException(status_code=409, detail="该动作已被拒绝，不能再次执行")
-
-    tool = str(action.get("tool") or "")
-    spec = TOOLS.get(tool)
-    if spec is None:
-        raise HTTPException(status_code=400, detail=f"该动作引用的工具已不存在：{tool}")
-
-    ctx = ToolContext(
-        store=store,
-        flow_id=spec.flows[0] if spec.flows else "generate_items",
-        extra={"courseId": course_id, "role": (getattr(user, "role", "") or "").strip()},
-        user_id=user.user_id,
-    )
-    ctx.turn["approval_replay"] = True
-    result = execute(tool, dict(action.get("args") or {}), ctx)
-
-    if not tool_ok(result):
-        # 执行失败不改状态：动作仍留在待批准，用户可以重试或直接拒绝
-        reason = ""
-        if isinstance(result, dict):
-            reason = result.get("error") or "；".join(result.get("errors") or []) or ""
-        raise HTTPException(status_code=400, detail=f"执行失败：{reason or '未知原因'}")
-
-    summary = {k: result.get(k) for k in ("draft_id", "status", "q_id", "errors")
-               if isinstance(result, dict) and k in result}
-    store.set_action_status(message_id, action_id, "executed", result=summary)
-    return ok({
-        "actionId": action_id, "status": "executed", "idempotent": False,
-        "tool": tool, "result": summary,
-        "message": "已执行：该题已写入你的草稿箱，可在「AI 出题与题库」里查看。",
-    })
+    from ..services.action_transactions import resolve_action
+    user_id, role = user.user_id, user.role
+    db.rollback()  # release authentication reads before acquiring the write reservation
+    return ok(resolve_action(engine=db.get_bind(), user_id=user_id, role=role,
+                             course_id=course_id, action_id=action_id))
 
 
 @router.post("/actions/{action_id}/reject")
@@ -215,16 +218,8 @@ def reject_action(
     course_id: str = Depends(get_current_course_id),
 ):
     """拒绝某个待批准动作：只改状态，不产生任何副作用。"""
-    from ..agent_st.agent.store import AgentStore
-
-    store = AgentStore(user_id=user.user_id, course_id=course_id)
-    message_id, action = _load_action(store, user.user_id, course_id, action_id)
-    status = str(action.get("status") or "pending")
-
-    if status == "rejected":
-        return ok({"actionId": action_id, "status": "rejected", "idempotent": True})
-    if status == "executed":
-        raise HTTPException(status_code=409, detail="该动作已执行，不能再拒绝")
-
-    store.set_action_status(message_id, action_id, "rejected")
-    return ok({"actionId": action_id, "status": "rejected", "idempotent": False})
+    from ..services.action_transactions import resolve_action
+    user_id, role = user.user_id, user.role
+    db.rollback()
+    return ok(resolve_action(engine=db.get_bind(), user_id=user_id, role=role,
+                             course_id=course_id, action_id=action_id, approve=False))

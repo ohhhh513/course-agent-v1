@@ -109,7 +109,7 @@ def build_rows(
 
 def sync_res_count(
     db: Session,
-    course_id: str = DEFAULT_COURSE_ID,
+    course_id: str,
     kp_ids: Optional[List[str]] = None,
 ) -> int:
     """把 resources 的实际挂载数同步到 learning_paths.res_count。
@@ -118,12 +118,18 @@ def sync_res_count(
     资源增减不影响集合，所以 res_count 不会自动跟随，学习路径上显示的资源数会过时。
     kp_ids 只传受影响的单个知识点即可（不传则全量）。返回被更新的行数。
     """
-    counts = resource_count_map(db, course_id)
-    q = db.query(LearningPath).filter(LearningPath.course_id == course_id)
-    if kp_ids:
-        targets = [k for k in kp_ids if k]
+    if not course_id or not course_id.strip():
+        raise ValueError("资源数同步必须明确指定课程")
+    targets = None
+    if kp_ids is not None:
+        targets = list(dict.fromkeys(k for k in kp_ids if k))
         if not targets:
             return 0
+    # Production sessions disable autoflush: counts must see the current insert/edit/delete.
+    db.flush()
+    counts = resource_count_map(db, course_id)
+    q = db.query(LearningPath).filter(LearningPath.course_id == course_id)
+    if targets is not None:
         q = q.filter(LearningPath.kp_id.in_(targets))
     changed = 0
     for row in q.all():

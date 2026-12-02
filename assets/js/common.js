@@ -407,10 +407,12 @@ const Modal = {
     </div>`;
     document.body.appendChild(ov);
     let closed = false;
+    let unsubscribe = () => {};
     const close = () => {
       if (closed) return;
       if (opts.beforeClose?.(ov) === false) return;
       closed = true;
+      unsubscribe();
       try {
         if (opts.onClose) opts.onClose(ov);
       } finally {
@@ -420,6 +422,10 @@ const Modal = {
     ov.addEventListener('click', e => {
       if (e.target.closest('[data-close]') || (e.target === ov && opts.closeOnBackdrop !== false)) close();
     });
+    if (window.RequestScope && document.body.dataset.role === 'student') {
+      const current = RequestScope.capture(Router.current);
+      unsubscribe = RequestScope.subscribe(() => { if (!current()) close(); });
+    }
     if (opts.onMount) opts.onMount(ov, close);
     return { el: ov, close };
   },
@@ -461,6 +467,7 @@ const Router = {
       }
       return;
     }
+    if (window.RequestScope) RequestScope.navigated();
     U.$$('.view').forEach(v => { v.classList.remove('is-active'); v.classList.remove('view-enter'); });
     const el = U.$('#view-' + key);
     if (el) {
@@ -471,6 +478,7 @@ const Router = {
     }
     U.$$('.nav-item').forEach(n => n.classList.toggle('is-active', n.dataset.view === key));
     const cfg = this.views[key];
+    if (window.RequestScope && document.body.dataset.role === 'student') cfg._mounted = false;
     const tt = U.$('#pageTitle'), ts = U.$('#pageSub');
     if (tt) { tt.textContent = cfg.title || ''; tt.classList.remove('ph-enter'); void tt.offsetWidth; tt.classList.add('ph-enter'); }
     if (ts) ts.textContent = cfg.sub || '';
@@ -484,6 +492,7 @@ const Router = {
   rerender() {
     /* 重新执行当前视图的 mount（各视图 mount 均为全量重绘）——课程切换后刷新数据用 */
     const cfg = this.views[this.current];
+    if (window.RequestScope) RequestScope.navigated();
     if (cfg && cfg.mount) cfg.mount();
   },
   init(def) {
@@ -528,10 +537,16 @@ function confirmLogout(redirect) {
     footer: `<button class="btn" data-close>取消</button>
       <button class="btn btn--danger" id="logoutConfirm">${icon('logout')} 退出登录</button>`,
     onMount(ov, close) {
-      U.$('#logoutConfirm', ov).addEventListener('click', () => {
-        close();
-        if (window.Auth) Auth.logout();
-        location.href = redirect || 'index.html';
+      U.$('#logoutConfirm', ov).addEventListener('click', async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          if (window.Auth) await Auth.logout();
+          close();
+          location.href = redirect || 'index.html';
+        } catch (error) {
+          event.target.closest('button').disabled = false;
+          Toast.error('退出未完成，请重试', error && error.message || '');
+        }
       });
     }
   });
